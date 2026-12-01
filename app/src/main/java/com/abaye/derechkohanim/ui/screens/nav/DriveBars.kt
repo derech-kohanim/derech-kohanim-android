@@ -225,7 +225,7 @@ internal fun DriveBottomBar(
                             modifier = stepsModifier.weight(1f),
                         )
                         DkButton(
-                            text = stringResource(R.string.settings_voice),
+                            text = stringResource(R.string.nav_voice_short),
                             onClick = onOpenVoiceSettings,
                             variant = DkButtonVariant.Secondary,
                             leadingIcon = Icons.Filled.RecordVoiceOver,

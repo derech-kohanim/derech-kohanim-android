@@ -660,4 +660,5 @@
     <string name="nav_on_route_title">על המסלול</string>
     <string name="nav_on_route_empty">אין התראות על המסלול שלפניך</string>
     <string name="cd_repeat_instruction_hint">לחיצה ארוכה משמיעה שוב את ההנחיה</string>
+    <string name="nav_voice_short">קול</string>
 </resources>

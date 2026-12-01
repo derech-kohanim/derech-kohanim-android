@@ -658,4 +658,5 @@
     <string name="nav_on_route_title">On the route</string>
     <string name="nav_on_route_empty">No alerts on the route ahead</string>
     <string name="cd_repeat_instruction_hint">Long press repeats the instruction</string>
+    <string name="nav_voice_short">Voice</string>
 </resources>
