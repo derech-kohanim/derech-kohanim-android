@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import com.abaye.derechkohanim.data.model.Language
+import com.abaye.derechkohanim.data.model.MapLookPreference
 import com.abaye.derechkohanim.data.model.MapProvider
 import com.abaye.derechkohanim.data.model.Stringency
 import com.abaye.derechkohanim.data.model.ThemePreference
@@ -41,6 +42,8 @@ data class SessionSnapshot(
     val voiceId: String = VoiceIds.HE_MALE,
     /** Which map renderer to use. AUTOMATIC falls back to OpenFreeMap on NetFree. */
     val mapProvider: MapProvider = MapProvider.AUTOMATIC,
+    /** Day or night map look; AUTO follows sunrise and sunset. */
+    val mapLook: MapLookPreference = MapLookPreference.AUTO,
     val acceptedTermsVersion: String? = null,
     val onboardingComplete: Boolean = false,
     /** The voice-pack version already downloaded and cached, per [voicePackLanguage]. */
@@ -88,6 +91,7 @@ class SessionStore @Inject constructor(
         val voiceEnabled = booleanPreferencesKey("voice_enabled")
         val voiceId = stringPreferencesKey("voice_id")
         val mapProvider = stringPreferencesKey("map_provider")
+        val mapLook = stringPreferencesKey("map_look")
         val acceptedTermsVersion = stringPreferencesKey("accepted_terms_version")
         val onboardingComplete = booleanPreferencesKey("onboarding_complete")
         val voicePackVersion = intPreferencesKey("voice_pack_version")
@@ -115,6 +119,7 @@ class SessionStore @Inject constructor(
                 ?.takeIf { it != VoiceIds.HE_DEFAULT_LEGACY }
                 ?: VoiceIds.HE_MALE,
             mapProvider = prefs[Keys.mapProvider]?.let { enumOrNull<MapProvider>(it) } ?: MapProvider.AUTOMATIC,
+            mapLook = prefs[Keys.mapLook]?.let { enumOrNull<MapLookPreference>(it) } ?: MapLookPreference.AUTO,
             acceptedTermsVersion = prefs[Keys.acceptedTermsVersion],
             onboardingComplete = prefs[Keys.onboardingComplete] ?: false,
             voicePackVersion = prefs[Keys.voicePackVersion] ?: 0,
@@ -189,6 +194,10 @@ class SessionStore @Inject constructor(
 
     suspend fun setMapProvider(provider: MapProvider) = context.dataStore.edit {
         it[Keys.mapProvider] = provider.name
+    }
+
+    suspend fun setMapLook(look: MapLookPreference) = context.dataStore.edit {
+        it[Keys.mapLook] = look.name
     }
 
     suspend fun setAcceptedTermsVersion(version: String) = context.dataStore.edit {
