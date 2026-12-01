@@ -284,7 +284,7 @@
     <string name="settings_map_provider_auto">אוטומטי</string>
     <string name="settings_map_provider_google">Google</string>
     <string name="settings_map_provider_openfreemap">OpenFreeMap</string>
-    <string name="settings_map_provider_hint">אוטומטי (מומלץ) משתמש ב-Google, ועובר אוטומטית ל-OpenFreeMap כשמזוהה רשת נטפרי ומפת Google אינה נטענת. OpenFreeMap עובד גם ברשתות מסוננות.</string>
+    <string name="settings_map_provider_hint">אוטומטי (מומלץ) משתמש ב-Google, ועובר אוטומטית ל-OpenFreeMap כשמפת Google אינה נטענת, למשל בנטפרי או ברשת מסוננת אחרת. OpenFreeMap עובד גם ברשתות מסוננות.</string>
     <string name="settings_map_look">מראה המפה</string>
     <string name="settings_map_look_auto">אוטומטי (יום ולילה)</string>
     <string name="settings_map_look_day">יום</string>
