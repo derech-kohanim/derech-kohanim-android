@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,9 +31,12 @@ import com.abaye.derechkohanim.data.model.TrafficLevel
 import com.abaye.derechkohanim.data.model.TrafficSegment
 import com.abaye.derechkohanim.data.model.ZoneFeature
 import com.abaye.derechkohanim.data.model.ZoneProperties
+import com.abaye.derechkohanim.service.MapLookState
 import com.abaye.derechkohanim.service.MapProviderState
 import com.abaye.derechkohanim.ui.theme.DkColors
 import com.abaye.derechkohanim.ui.theme.DkTheme
+import com.abaye.derechkohanim.ui.theme.dkDarkColors
+import com.abaye.derechkohanim.ui.theme.dkLightColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
@@ -43,6 +47,67 @@ import kotlinx.coroutines.flow.collectLatest
  * case [DkMap] falls back to Google.
  */
 val LocalMapProviderState = staticCompositionLocalOf<MapProviderState?> { null }
+
+/**
+ * Supplies the day/night map look to [DkMap], set once at the app root (MainActivity) from the Hilt
+ * [MapLookState]. Null in a @Preview or any tree that did not provide it, in which case the map
+ * stays in its day look.
+ */
+val LocalMapLookState = staticCompositionLocalOf<MapLookState?> { null }
+
+/**
+ * The colours of everything the app draws on top of the map, per map look. They follow the map's
+ * day/night look, not the app theme: a night map under a light app theme still needs the bright
+ * night overlays. [zones] is the token palette used for zones, traffic and event colours.
+ */
+@Immutable
+internal data class MapOverlayPalette(
+    val night: Boolean,
+    val zones: DkColors,
+    val routeCasing: Color,
+    val routeActive: Color,
+    val routeCasingDanger: Color,
+    val routeActiveDanger: Color,
+    val routeAlt: Color,
+    val traveled: Color,
+    val locationDot: Color,
+    val markerStroke: Color,
+    val zoneFillAlpha: Float,
+)
+
+/** Day overlays: the Waze blue route over a darker casing, grey for the stretch already driven. */
+internal val DayOverlayPalette = MapOverlayPalette(
+    night = false,
+    zones = dkLightColors,
+    routeCasing = Color(0xFF1565C0),
+    routeActive = Color(0xFF2D8CFF),
+    routeCasingDanger = Color(0xFF7F1D1D),
+    routeActiveDanger = dkLightColors.danger,
+    routeAlt = Color(0xFF9AA5B1),
+    traveled = Color(0xFF9AA0A6),
+    locationDot = Color(0xFF2196F3),
+    markerStroke = Color.White,
+    zoneFillAlpha = 0.28f,
+)
+
+/**
+ * Night overlays: a lighter, brighter route (a sky-blue line over a mid-blue casing) so it glows on
+ * the navy map, the brighter dark-theme zone tokens, and a driven stretch that is visible but sits
+ * well below the route ahead.
+ */
+internal val NightOverlayPalette = MapOverlayPalette(
+    night = true,
+    zones = dkDarkColors,
+    routeCasing = Color(0xFF1E6FD9),
+    routeActive = Color(0xFF5CB8FF),
+    routeCasingDanger = Color(0xFFA12A22),
+    routeActiveDanger = dkDarkColors.danger,
+    routeAlt = Color(0xFF6B7A8F),
+    traveled = Color(0xFFA3ACB9),
+    locationDot = Color(0xFF4DA3FF),
+    markerStroke = Color(0xFFE8EEF6),
+    zoneFillAlpha = 0.32f,
+)
 
 /**
  * The detail a tapped zone or danger polygon reports, so the surrounding screen can show a
@@ -381,6 +446,12 @@ fun DkMap(
     val actualController = controller ?: rememberDkMapController()
     val providerState = LocalMapProviderState.current
     val provider = providerState?.effective?.collectAsStateWithLifecycle()?.value ?: MapProvider.GOOGLE
+    val lookState = LocalMapLookState.current
+    val night = lookState?.night?.collectAsStateWithLifecycle()?.value ?: false
+    val palette = if (night) NightOverlayPalette else DayOverlayPalette
+    // The automatic day/night switch follows sunrise and sunset where the map is.
+    val sunReference = currentLocation ?: center
+    LaunchedEffect(lookState, sunReference) { lookState?.noteLocation(sunReference) }
 
     // Open zoomed in on `center` like Waze; the screen's own follow()/center() take over.
     LaunchedEffect(actualController) { actualController.seedIfUnset(center, zoom) }
@@ -410,7 +481,7 @@ fun DkMap(
             routeIsClean = routeIsClean,
             interactive = interactive,
             contentPadding = contentPadding,
-            colors = colors,
+            palette = palette,
         )
         // AUTOMATIC never reaches DkMap (MapProviderState resolves it); GOOGLE is the default.
         else -> GoogleDkMap(
@@ -434,7 +505,7 @@ fun DkMap(
             interactive = interactive,
             contentPadding = contentPadding,
             providerState = providerState,
-            colors = colors,
+            palette = palette,
         )
     }
 }
@@ -483,7 +554,6 @@ internal const val DEFAULT_ZOOM = 14f
 internal const val ROUTE_WIDTH = 16f
 /** The darker casing drawn under the active line (Waze "weight 12", i.e. ~1.5x). */
 internal const val ROUTE_CASING_WIDTH = 24f
-internal const val ZONE_FILL_ALPHA = 0.28f
 internal const val ZONE_STROKE_WIDTH = 4f
 internal const val ALT_ROUTE_ALPHA = 0.9f
 
@@ -492,10 +562,3 @@ internal const val ROUTE_Z_ALT = 0f
 internal const val ROUTE_Z_CASING = 1f
 internal const val ROUTE_Z_ACTIVE = 2f
 internal const val ROUTE_Z_TRAFFIC = 3f
-
-// Waze-style dimensional route colours (explicit values from the design).
-internal val ROUTE_CASING_COLOR = Color(0xFF1565C0)
-internal val ROUTE_ACTIVE_COLOR = Color(0xFF2D8CFF)
-internal val ROUTE_ALT_COLOR = Color(0xFF9AA5B1)
-/** Darker casing under the danger-coloured active line for an unverified route. */
-internal val ROUTE_CASING_DANGER = Color(0xFF7F1D1D)

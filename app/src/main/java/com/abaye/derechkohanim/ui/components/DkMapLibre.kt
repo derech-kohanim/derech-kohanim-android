@@ -96,8 +96,9 @@ private class MapLibreCameraBackend(val map: MapLibreMap) : MapCameraBackend {
 
 /**
  * The MapLibre / OpenFreeMap renderer - the NetFree fallback. It wraps a MapLibre [MapView] in an
- * [AndroidView] with correct Compose lifecycle handling, loads the bundled Waze-day style (or the
- * [BuildConfig.MAPLIBRE_STYLE_URL] override if set; see [styleBuilder]), forces Hebrew labels, and
+ * [AndroidView] with correct Compose lifecycle handling, loads the bundled Waze-like day or night
+ * style (or the [BuildConfig.MAPLIBRE_STYLE_URL] override if set; see [styleBuilder]), reloading it
+ * when the map look changes, forces Hebrew labels, and
  * re-implements every overlay the
  * Google renderer draws with GeoJSON sources + fill/line/circle layers. It draws through the
  * app's own OkHttp/TLS stack, so it honours network_security_config.xml and works on NetFree.
@@ -129,7 +130,7 @@ internal fun MapLibreDkMap(
     routeIsClean: Boolean,
     interactive: Boolean,
     contentPadding: PaddingValues,
-    colors: DkColors,
+    palette: MapOverlayPalette,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -177,7 +178,8 @@ internal fun MapLibreDkMap(
         }
     }
 
-    // Load the map and style once, then create the (empty) sources and layers.
+    // Get the map once and install its listeners; the style is loaded (and reloaded on a day/night
+    // switch) by the effect below.
     LaunchedEffect(mapView) {
         mapView.getMapAsync { ready ->
             ready.uiSettings.apply {
@@ -190,36 +192,52 @@ internal fun MapLibreDkMap(
                 isZoomGesturesEnabled = interactive
                 isTiltGesturesEnabled = interactive
             }
-            ready.setStyle(styleBuilder(context)) { loaded ->
-                forceHebrewLabels(loaded)
-                addOverlayLayers(loaded)
-                map = ready
-                style = loaded
-                val cameraBackend = MapLibreCameraBackend(ready)
-                backend = cameraBackend
-                controller.attach(cameraBackend)
+            // Both are needed: move fires continuously through a gesture or an animation, idle
+            // only once it settles, and the throttle downstream collapses the two into one
+            // report per window.
+            ready.addOnCameraMoveListener { cameraTicks.value++ }
+            ready.addOnCameraIdleListener { cameraTicks.value++ }
 
-                // Both are needed: move fires continuously through a gesture or an animation, idle
-                // only once it settles, and the throttle downstream collapses the two into one
-                // report per window.
-                ready.addOnCameraMoveListener { cameraTicks.value++ }
-                ready.addOnCameraIdleListener { cameraTicks.value++ }
-
-                if (onZoneClick != null || onMapClick != null) {
-                    ready.addOnMapClickListener { point ->
-                        val screen: PointF = ready.projection.toScreenLocation(point)
-                        val hits = ready.queryRenderedFeatures(screen, LAYER_ZONE_FILL, LAYER_DANGER_FILL)
-                        val zone = hits.firstOrNull()
-                        val zoneCb = currentOnZoneClick
-                        val mapCb = currentOnMapClick
-                        when {
-                            zone != null && zoneCb != null -> { zoneCb(zone.toZoneTapInfo()); true }
-                            // Not a zone hit: report the raw point (e.g. to pick a start location).
-                            mapCb != null -> { mapCb(LatLng(point.latitude, point.longitude)); true }
-                            else -> false
-                        }
+            if (onZoneClick != null || onMapClick != null) {
+                ready.addOnMapClickListener { point ->
+                    // Between styles (a day/night switch) the zone layers do not exist yet.
+                    if (style == null) return@addOnMapClickListener false
+                    val screen: PointF = ready.projection.toScreenLocation(point)
+                    val hits = ready.queryRenderedFeatures(screen, LAYER_ZONE_FILL, LAYER_DANGER_FILL)
+                    val zone = hits.firstOrNull()
+                    val zoneCb = currentOnZoneClick
+                    val mapCb = currentOnMapClick
+                    when {
+                        zone != null && zoneCb != null -> { zoneCb(zone.toZoneTapInfo()); true }
+                        // Not a zone hit: report the raw point (e.g. to pick a start location).
+                        mapCb != null -> { mapCb(LatLng(point.latitude, point.longitude)); true }
+                        else -> false
                     }
                 }
+            }
+            map = ready
+        }
+    }
+
+    // Load the day or night style, and load it again whenever the look changes. A new style drops
+    // every runtime source and layer, so the overlays are re-added and [style] is replaced, which
+    // re-runs the overlay and location effects below against the new style.
+    val night = palette.night
+    val currentNight by rememberUpdatedState(night)
+    val styleMap = map
+    LaunchedEffect(styleMap, night) {
+        val liveMap = styleMap ?: return@LaunchedEffect
+        style = null
+        liveMap.setStyle(styleBuilder(context, night)) { loaded ->
+            // A quicker second switch may have superseded this load.
+            if (currentNight != night) return@setStyle
+            forceHebrewLabels(loaded)
+            addOverlayLayers(loaded, if (night) NightOverlayPalette else DayOverlayPalette)
+            style = loaded
+            if (backend == null) {
+                val cameraBackend = MapLibreCameraBackend(liveMap)
+                backend = cameraBackend
+                controller.attach(cameraBackend)
             }
         }
     }
@@ -228,12 +246,12 @@ internal fun MapLibreDkMap(
     val readyStyle = style
     LaunchedEffect(
         readyStyle, zones, dangerZones, routePoints, traveledRoutePoints, naiveRoutePoints,
-        alternativeRoutes, unavoidedRoutePoints, trafficSegments, eventMarkers, routeIsClean,
+        alternativeRoutes, unavoidedRoutePoints, trafficSegments, eventMarkers, routeIsClean, palette,
     ) {
         val s = readyStyle ?: return@LaunchedEffect
         updateOverlays(
             style = s,
-            colors = colors,
+            palette = palette,
             zones = zones,
             dangerZones = dangerZones,
             routePoints = routePoints,
@@ -252,6 +270,11 @@ internal fun MapLibreDkMap(
     LaunchedEffect(readyStyle, currentLocation, currentHeading) {
         val s = readyStyle ?: return@LaunchedEffect
         updateLocation(s, currentLocation, currentHeading)
+    }
+
+    // A renderer leaving composition (e.g. a provider switch) must not stay attached.
+    DisposableEffect(controller) {
+        onDispose { backend?.let(controller::detach) }
     }
 
     // The overlay clearance, in px, applied to every camera move (Google takes contentPadding).
@@ -299,19 +322,20 @@ private fun MapLibreMap.visibleGeoBounds(): ZoneFilter.GeoBounds? {
 }
 
 /**
- * Chooses the map style. By default the app loads the bundled "Waze Day" style
- * ([R.raw.waze_day_style]) - a MapLibre GL style tuned to the Waze-day palette over OpenFreeMap's
- * OpenMapTiles vector tiles, with Hebrew glyphs. Setting [BuildConfig.MAPLIBRE_STYLE_URL] to a
- * non-empty URL overrides it with a remote style (e.g. a future self-hosted style JSON), so
- * self-hosting later is a config-only change.
+ * Chooses the map style. By default the app loads a bundled Waze-like style - [R.raw.waze_day_style]
+ * or, at night, [R.raw.waze_night_style] - MapLibre GL styles over OpenFreeMap's OpenMapTiles
+ * vector tiles, with Hebrew glyphs. Both use only the OpenFreeMap hosts (tiles, glyphs, sprites).
+ * Setting [BuildConfig.MAPLIBRE_STYLE_URL] to a non-empty URL overrides it with a remote style (e.g.
+ * a future self-hosted style JSON), so self-hosting later is a config-only change; that override
+ * has no night variant.
  */
-private fun styleBuilder(context: android.content.Context): Style.Builder {
+private fun styleBuilder(context: android.content.Context, night: Boolean): Style.Builder {
     val overrideUrl = BuildConfig.MAPLIBRE_STYLE_URL
     return if (overrideUrl.isNotBlank()) {
         Style.Builder().fromUri(overrideUrl)
     } else {
-        val json = context.resources.openRawResource(R.raw.waze_day_style)
-            .bufferedReader().use { it.readText() }
+        val res = if (night) R.raw.waze_night_style else R.raw.waze_day_style
+        val json = context.resources.openRawResource(res).bufferedReader().use { it.readText() }
         Style.Builder().fromJson(json)
     }
 }
@@ -375,7 +399,7 @@ private const val PROP_BEARING = "dk-bearing"
  * palette varies per feature; route/current-location use constant colours set here or in
  * [updateOverlays].
  */
-private fun addOverlayLayers(style: Style) {
+private fun addOverlayLayers(style: Style, palette: MapOverlayPalette) {
     // Sources.
     listOf(
         SRC_ZONE, SRC_DANGER, SRC_NAIVE, SRC_UNAVOIDED, SRC_ALT,
@@ -388,7 +412,7 @@ private fun addOverlayLayers(style: Style) {
     style.addLayer(
         FillLayer(LAYER_ZONE_FILL, SRC_ZONE).withProperties(
             PropertyFactory.fillColor(featureColor),
-            PropertyFactory.fillOpacity(ZONE_FILL_ALPHA),
+            PropertyFactory.fillOpacity(palette.zoneFillAlpha),
         )
     )
     style.addLayer(
@@ -401,7 +425,7 @@ private fun addOverlayLayers(style: Style) {
     style.addLayer(
         FillLayer(LAYER_DANGER_FILL, SRC_DANGER).withProperties(
             PropertyFactory.fillColor(featureColor),
-            PropertyFactory.fillOpacity(ZONE_FILL_ALPHA),
+            PropertyFactory.fillOpacity(palette.zoneFillAlpha),
         )
     )
     style.addLayer(
@@ -432,7 +456,7 @@ private fun addOverlayLayers(style: Style) {
     // Alternatives.
     style.addLayer(
         LineLayer(LAYER_ALT, SRC_ALT).withProperties(
-            PropertyFactory.lineColor(ROUTE_ALT_COLOR.copy(alpha = ALT_ROUTE_ALPHA).toArgb()),
+            PropertyFactory.lineColor(palette.routeAlt.copy(alpha = ALT_ROUTE_ALPHA).toArgb()),
             PropertyFactory.lineWidth(ROUTE_WIDTH),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
@@ -441,7 +465,7 @@ private fun addOverlayLayers(style: Style) {
     // The stretch already driven, grey, beneath the route ahead.
     style.addLayer(
         LineLayer(LAYER_TRAVELED, SRC_TRAVELED).withProperties(
-            PropertyFactory.lineColor(TRAVELED_COLOR.toArgb()),
+            PropertyFactory.lineColor(palette.traveled.toArgb()),
             PropertyFactory.lineWidth(ROUTE_WIDTH),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
@@ -450,7 +474,7 @@ private fun addOverlayLayers(style: Style) {
     // Selected route: casing under active. Colours set in updateOverlays (depend on routeIsClean).
     style.addLayer(
         LineLayer(LAYER_ROUTE_CASING, SRC_ROUTE).withProperties(
-            PropertyFactory.lineColor(ROUTE_CASING_COLOR.toArgb()),
+            PropertyFactory.lineColor(palette.routeCasing.toArgb()),
             PropertyFactory.lineWidth(ROUTE_CASING_WIDTH),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
@@ -458,7 +482,7 @@ private fun addOverlayLayers(style: Style) {
     )
     style.addLayer(
         LineLayer(LAYER_ROUTE_ACTIVE, SRC_ROUTE).withProperties(
-            PropertyFactory.lineColor(ROUTE_ACTIVE_COLOR.toArgb()),
+            PropertyFactory.lineColor(palette.routeActive.toArgb()),
             PropertyFactory.lineWidth(ROUTE_WIDTH),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
@@ -478,7 +502,7 @@ private fun addOverlayLayers(style: Style) {
         CircleLayer(LAYER_EVENTS, SRC_EVENTS).withProperties(
             PropertyFactory.circleColor(featureColor),
             PropertyFactory.circleRadius(7f),
-            PropertyFactory.circleStrokeColor(Color.White.toArgb()),
+            PropertyFactory.circleStrokeColor(palette.markerStroke.toArgb()),
             PropertyFactory.circleStrokeWidth(2f),
         )
     )
@@ -486,13 +510,13 @@ private fun addOverlayLayers(style: Style) {
     // the map), the navigation arrow turned to the heading while driving.
     style.addLayer(
         CircleLayer(LAYER_ME, SRC_ME).withProperties(
-            PropertyFactory.circleColor(ME_COLOR.toArgb()),
+            PropertyFactory.circleColor(palette.locationDot.toArgb()),
             PropertyFactory.circleRadius(8f),
-            PropertyFactory.circleStrokeColor(Color.White.toArgb()),
+            PropertyFactory.circleStrokeColor(palette.markerStroke.toArgb()),
             PropertyFactory.circleStrokeWidth(3f),
         ).withFilter(Expression.not(Expression.has(PROP_BEARING)))
     )
-    style.addImage(IMG_PUCK, NavPuck.bitmap)
+    style.addImage(IMG_PUCK, NavPuck.bitmap(palette.night))
     style.addLayer(
         SymbolLayer(LAYER_ME_PUCK, SRC_ME).withProperties(
             PropertyFactory.iconImage(IMG_PUCK),
@@ -507,7 +531,7 @@ private fun addOverlayLayers(style: Style) {
 
 private fun updateOverlays(
     style: Style,
-    colors: DkColors,
+    palette: MapOverlayPalette,
     zones: List<ZoneFeature>,
     dangerZones: List<DangerZoneFeature>,
     routePoints: List<LatLng>,
@@ -519,6 +543,7 @@ private fun updateOverlays(
     eventMarkers: List<RouteEvent>,
     routeIsClean: Boolean,
 ) {
+    val colors = palette.zones
     // Zones.
     style.setGeoJson(SRC_ZONE, zones.mapNotNull { feature ->
         val ring = feature.geometry.coordinates.firstOrNull().orEmpty()
@@ -558,8 +583,8 @@ private fun updateOverlays(
     // Selected route: casing + active colours depend on cleanliness.
     style.setGeoJson(SRC_ROUTE, lineFeatures(routePoints, ""))
     style.setGeoJson(SRC_TRAVELED, lineFeatures(traveledRoutePoints, ""))
-    val casing = if (routeIsClean) ROUTE_CASING_COLOR else ROUTE_CASING_DANGER
-    val active = if (routeIsClean) ROUTE_ACTIVE_COLOR else colors.danger
+    val casing = if (routeIsClean) palette.routeCasing else palette.routeCasingDanger
+    val active = if (routeIsClean) palette.routeActive else palette.routeActiveDanger
     style.getLayerAs<LineLayer>(LAYER_ROUTE_CASING)?.setProperties(PropertyFactory.lineColor(casing.toArgb()))
     style.getLayerAs<LineLayer>(LAYER_ROUTE_ACTIVE)?.setProperties(PropertyFactory.lineColor(active.toArgb()))
     // Traffic segments sliced out of the route geometry.
@@ -649,6 +674,3 @@ private fun eventColor(event: RouteEvent, colors: DkColors): Color = when (event
 /** MapLibre parses an "rgba(r,g,b,a)" string via Expression.toColor; keeps per-feature alpha. */
 private fun rgba(c: Color): String =
     "rgba(${(c.red * 255).roundToInt()},${(c.green * 255).roundToInt()},${(c.blue * 255).roundToInt()},${c.alpha})"
-
-private val ME_COLOR = Color(0xFF2196F3)
-private val TRAVELED_COLOR = Color(0xFF9AA0A6)
