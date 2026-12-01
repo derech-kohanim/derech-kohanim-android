@@ -1,5 +1,6 @@
 package com.abaye.derechkohanim.nav
 
+import com.abaye.derechkohanim.ui.components.NightAwareTheme
 import androidx.compose.runtime.LaunchedEffect
 import com.abaye.derechkohanim.ui.screens.report.ReportRoute
 import androidx.compose.material3.AlertDialog
@@ -117,24 +118,26 @@ fun DkNavGraph(
         }
 
         composable(Routes.HOME) { backStackEntry ->
-            // A place picked in origin-mode search pops back here and leaves this flag as a result,
-            // so Home can show the "start location set" confirmation just like the map-tap path.
-            val originJustSet by backStackEntry.savedStateHandle
-                .getStateFlow(Routes.RESULT_ORIGIN_SET, false)
-                .collectAsStateWithLifecycle()
-            HomeRoute(
-                onOpenSearch = { navController.navigate(Routes.search()) },
-                onOpenSearchForOrigin = { navController.navigate(Routes.search(originMode = true)) },
-                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                onReportZone = { info ->
-                    navController.navigate(Routes.report(kind = "DATA", zoneId = info.zoneId, zoneName = info.name, location = info.location))
-                },
-                onDestinationChosen = { navController.navigate(Routes.ROUTE_REVIEW) },
-                originJustSet = originJustSet,
-                onOriginConfirmConsumed = {
-                    backStackEntry.savedStateHandle[Routes.RESULT_ORIGIN_SET] = false
-                },
-            )
+            NightAwareTheme {
+                // A place picked in origin-mode search pops back here and leaves this flag as a result,
+                // so Home can show the "start location set" confirmation just like the map-tap path.
+                val originJustSet by backStackEntry.savedStateHandle
+                    .getStateFlow(Routes.RESULT_ORIGIN_SET, false)
+                    .collectAsStateWithLifecycle()
+                HomeRoute(
+                    onOpenSearch = { navController.navigate(Routes.search()) },
+                    onOpenSearchForOrigin = { navController.navigate(Routes.search(originMode = true)) },
+                    onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                    onReportZone = { info ->
+                        navController.navigate(Routes.report(kind = "DATA", zoneId = info.zoneId, zoneName = info.name, location = info.location))
+                    },
+                    onDestinationChosen = { navController.navigate(Routes.ROUTE_REVIEW) },
+                    originJustSet = originJustSet,
+                    onOriginConfirmConsumed = {
+                        backStackEntry.savedStateHandle[Routes.RESULT_ORIGIN_SET] = false
+                    },
+                )
+            }
         }
 
         composable(
@@ -171,45 +174,49 @@ fun DkNavGraph(
         }
 
         composable(Routes.ROUTE_REVIEW) {
-            RouteReviewRoute(
-                origin = null,
-                onStart = {
-                    navController.navigate(Routes.NAVIGATION) {
-                        popUpTo(Routes.HOME)
-                    }
-                },
-                onChangeDestination = {
-                    navController.navigate(Routes.SEARCH) {
-                        popUpTo(Routes.ROUTE_REVIEW) { inclusive = true }
-                    }
-                },
-                onChangeStringency = {
-                    navController.navigate(Routes.settingsSection(SettingsSection.AVOIDANCE.route))
-                },
-                onReportRoute = { routeId -> navController.navigate(Routes.report(kind = "ROUTE", routeId = routeId)) },
-                onReportZone = { info ->
-                    navController.navigate(Routes.report(kind = "DATA", zoneId = info.zoneId, zoneName = info.name, location = info.location))
-                },
-                onBack = { navController.popBackStack() },
-            )
+            NightAwareTheme {
+                RouteReviewRoute(
+                    origin = null,
+                    onStart = {
+                        navController.navigate(Routes.NAVIGATION) {
+                            popUpTo(Routes.HOME)
+                        }
+                    },
+                    onChangeDestination = {
+                        navController.navigate(Routes.SEARCH) {
+                            popUpTo(Routes.ROUTE_REVIEW) { inclusive = true }
+                        }
+                    },
+                    onChangeStringency = {
+                        navController.navigate(Routes.settingsSection(SettingsSection.AVOIDANCE.route))
+                    },
+                    onReportRoute = { routeId -> navController.navigate(Routes.report(kind = "ROUTE", routeId = routeId)) },
+                    onReportZone = { info ->
+                        navController.navigate(Routes.report(kind = "DATA", zoneId = info.zoneId, zoneName = info.name, location = info.location))
+                    },
+                    onBack = { navController.popBackStack() },
+                )
+            }
         }
 
         composable(Routes.NAVIGATION) {
-            NavigationRoute(
-                onOpenVoiceSettings = {
-                    navController.navigate(Routes.settingsSection(SettingsSection.VOICE.route))
-                },
-                onDescribeMark = { mark ->
-                    navController.navigate(Routes.report(kind = "ROUTE", routeId = mark.routeId, location = mark.location, marked = true)) {
-                        popUpTo(Routes.HOME)
-                    }
-                },
-                onFinished = {
-                    navController.navigate(Routes.HOME) {
-                        popUpTo(Routes.HOME) { inclusive = true }
-                    }
-                },
-            )
+            NightAwareTheme {
+                NavigationRoute(
+                    onOpenVoiceSettings = {
+                        navController.navigate(Routes.settingsSection(SettingsSection.VOICE.route))
+                    },
+                    onDescribeMark = { mark ->
+                        navController.navigate(Routes.report(kind = "ROUTE", routeId = mark.routeId, location = mark.location, marked = true)) {
+                            popUpTo(Routes.HOME)
+                        }
+                    },
+                    onFinished = {
+                        navController.navigate(Routes.HOME) {
+                            popUpTo(Routes.HOME) { inclusive = true }
+                        }
+                    },
+                )
+            }
         }
 
         composable(Routes.SETTINGS) {
