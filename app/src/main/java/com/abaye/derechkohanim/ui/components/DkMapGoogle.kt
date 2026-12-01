@@ -8,7 +8,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import com.abaye.derechkohanim.core.ZoneFilter
@@ -93,6 +95,7 @@ internal fun GoogleDkMap(
     onMapClick: ((LatLng) -> Unit)?,
     onVisibleBoundsChange: ((ZoneFilter.GeoBounds) -> Unit)?,
     currentLocation: LatLng?,
+    currentHeading: Float?,
     routeIsClean: Boolean,
     interactive: Boolean,
     providerState: MapProviderState?,
@@ -274,14 +277,28 @@ internal fun GoogleDkMap(
                 title = event.labelHe ?: event.label,
             )
         }
-        currentLocation?.let {
-            Marker(
-                state = rememberMarkerState(
-                    key = "me",
-                    position = GmsLatLng(it.lat, it.lng),
-                ),
-                icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE),
-            )
+        currentLocation?.let { location ->
+            // rememberMarkerState only uses its position the first time; the marker is moved by
+            // writing the state, otherwise it stays where the drive started.
+            val me = rememberMarkerState(key = "me")
+            val position = GmsLatLng(location.lat, location.lng)
+            SideEffect { me.position = position }
+            if (currentHeading != null) {
+                val puck = remember { BitmapDescriptorFactory.fromBitmap(NavPuck.bitmap) }
+                Marker(
+                    state = me,
+                    icon = puck,
+                    rotation = currentHeading,
+                    flat = true,
+                    anchor = Offset(0.5f, 0.5f),
+                    zIndex = ME_Z_INDEX,
+                )
+            } else {
+                Marker(
+                    state = me,
+                    icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE),
+                )
+            }
         }
     }
 }
@@ -299,3 +316,5 @@ private fun markerHue(event: RouteEvent): Float = when (event.type) {
 
 /** How long Google Maps has to report loaded before it is judged failed for the session. */
 private const val GOOGLE_LOAD_TIMEOUT_MS = 7_000L
+/** Above routes and event markers. */
+private const val ME_Z_INDEX = 10f

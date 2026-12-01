@@ -283,6 +283,12 @@ data class NavigationSessionRequest(
 )
 
 @Serializable
+data class EndSessionRequest(
+    /** True when the driver actually reached the destination. */
+    val arrived: Boolean = false,
+)
+
+@Serializable
 data class NavigationProgressRequest(
     val sessionId: String,
     val location: LatLng,

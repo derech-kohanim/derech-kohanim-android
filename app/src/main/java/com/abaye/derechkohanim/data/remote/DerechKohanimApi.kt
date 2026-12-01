@@ -4,6 +4,7 @@ import com.abaye.derechkohanim.data.model.SupportReportRequest
 import com.abaye.derechkohanim.data.model.SupportReportResponse
 import com.abaye.derechkohanim.data.model.AcceptTermsRequest
 import com.abaye.derechkohanim.data.model.AuthResponse
+import com.abaye.derechkohanim.data.model.EndSessionRequest
 import com.abaye.derechkohanim.data.model.AuthTokens
 import com.abaye.derechkohanim.data.model.CreateDeletionRequestRequest
 import com.abaye.derechkohanim.data.model.CreateRecentPlaceRequest
@@ -191,7 +192,10 @@ interface DerechKohanimApi {
     ): NavigationProgressResponse
 
     @POST("nav/sessions/{id}/end")
-    suspend fun endSession(@Path("id") sessionId: String): NavigationSession
+    suspend fun endSession(
+        @Path("id") sessionId: String,
+        @Body body: EndSessionRequest,
+    ): NavigationSession
 
     // End-of-trip feedback. OptionalAuth: anonymous for guests, auto-associated when signed in.
     @POST("nav/feedback")

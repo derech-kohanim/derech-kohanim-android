@@ -38,7 +38,10 @@ import com.abaye.derechkohanim.data.model.TrafficSegment
 import com.abaye.derechkohanim.data.model.TravelMode
 import com.abaye.derechkohanim.data.model.points
 import com.abaye.derechkohanim.core.AlertThrottle
+import com.abaye.derechkohanim.core.ManeuverAnnouncer
 import com.abaye.derechkohanim.core.RouteProjection
+import com.abaye.derechkohanim.core.RouteTracker
+import com.abaye.derechkohanim.voice.SpokenInstructions
 import com.abaye.derechkohanim.core.ZoneFilter
 import com.abaye.derechkohanim.core.ZoneTripwire
 import com.abaye.derechkohanim.data.model.DangerZoneFeature
@@ -101,12 +104,6 @@ class NavigationEngine @Inject constructor(
     private val _state = MutableStateFlow(NavigationState())
     val state: StateFlow<NavigationState> = _state.asStateFlow()
 
-    private val _announcements = MutableSharedFlow<Announcement>(extraBufferCapacity = 8)
-    val announcements: SharedFlow<Announcement> = _announcements.asSharedFlow()
-
-    private val _voicePrompts = MutableSharedFlow<Int>(extraBufferCapacity = 4)
-    val voicePrompts: SharedFlow<Int> = _voicePrompts.asSharedFlow()
-
     private val _reportAdded = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val reportAdded: SharedFlow<Unit> = _reportAdded.asSharedFlow()
 
@@ -117,9 +114,19 @@ class NavigationEngine @Inject constructor(
         private set
 
     private var loop: Job? = null
-    private var geometry: List<LatLng> = emptyList()
-    private var cumulative: List<Double> = emptyList()
+    private var tracker = RouteTracker(emptyList())
+    private val geometry: List<LatLng> get() = tracker.geometry
+    /** The route segment the driver is on (index of its first vertex). */
     private var progressIndex = 0
+    /** How far along the route the driver is, in metres from its start. */
+    private var alongMeters = 0.0
+    /** Increments with every drive, so work started for an earlier drive can tell it is stale. */
+    private var driveCounter = 0L
+    /** The server's record of this drive, once created; null offline or for a refused route. */
+    private var sessionId: String? = null
+    private val announcer = ManeuverAnnouncer()
+    /** Resources in the app's language, for the spoken phrases. */
+    private var voiceContext: Context = appContext
     private var announcementId = 0L
     private var lastUpcomingIndex = -1
     private var offRouteFixes = 0
@@ -147,7 +154,6 @@ class NavigationEngine @Inject constructor(
     /** When the current stretch over the limit began (elapsed realtime), 0 when not over it. */
     private var overLimitSinceMs = 0L
 
-    private val announcedManeuverRungs = mutableSetOf<String>()
     private val announcedEvents = mutableSetOf<String>()
     private val userReports = mutableListOf<RouteEvent>()
 
@@ -198,9 +204,11 @@ class NavigationEngine @Inject constructor(
         fallbackEvents: RouteEventBundle? = null,
     ) {
         isActive = true
+        val drive = ++driveCounter
         analytics.track("navigation_started", mapOf("simulated" to simulated))
         cancelLoops()
-        announcedManeuverRungs.clear()
+        sessionId = null
+        announcer.reset()
         announcedEvents.clear()
         userReports.clear()
         lastUpcomingIndex = -1
@@ -214,35 +222,47 @@ class NavigationEngine @Inject constructor(
         speedingThrottle.reset()
         overLimitSinceMs = 0L
 
+        tracker = RouteTracker(route.geometry.points())
+        progressIndex = startIndex.coerceIn(0, (geometry.lastIndex - 1).coerceAtLeast(0))
+        alongMeters = tracker.alongAt(progressIndex)
+
+        // The new drive's state is published at once, before anything suspends. The screen that
+        // is about to show reads it on its first frame, so it never sees the previous drive's
+        // final state (CANCELLED) and leaves straight back to home while this drive runs.
+        val previous = _state.value
+        _state.value = NavigationState(
+            route = route,
+            simulated = simulated,
+            stringency = previous.stringency,
+            muted = previous.muted,
+            status = NavigationStatus.NAVIGATING,
+            currentLocation = geometry.getOrNull(progressIndex) ?: geometry.firstOrNull(),
+            remainingRoutePoints = geometry,
+            distanceRemainingMeters = route.distanceMeters,
+            durationRemainingSeconds = route.durationSeconds,
+            distanceToManeuverMeters = route.maneuvers.getOrNull(1)
+                ?.let { tracker.alongAt(it.geometryIndex) - alongMeters }
+                ?.coerceAtLeast(0.0)
+                ?: 0.0,
+        )
+
         scope.launch {
             val snapshot = sessionStore.snapshot()
+            if (drive != driveCounter || !isActive) return@launch
             avoidDangerZones = snapshot.avoidDangerZones
-            geometry = route.geometry.points()
-            cumulative = cumulativeDistances(geometry)
-            progressIndex = startIndex.coerceIn(0, geometry.lastIndex.coerceAtLeast(0))
-
-            val bundle = (routeEventsRepository.events(route.id) as? DkResult.Success)?.value
-                ?: fallbackEvents?.takeIf { it.routeId == route.id }
-                ?: RouteEventBundle.empty(route.id)
-
+            voiceContext = SpokenInstructions.localizedContext(appContext, snapshot.language)
             voicePlayer.setMuted(!snapshot.voiceEnabled)
             voicePlayer.prepareTts(snapshot.language)
-
-            _state.value = NavigationState(
-                route = route,
-                events = bundle,
-                simulated = simulated,
+            _state.value = _state.value.copy(
                 stringency = snapshot.stringency,
                 muted = !snapshot.voiceEnabled,
-                status = NavigationStatus.NAVIGATING,
-                currentLocation = geometry.getOrNull(progressIndex) ?: geometry.firstOrNull(),
-                remainingRoutePoints = geometry,
-                remainingTraffic = bundle.traffic,
-                distanceRemainingMeters = route.distanceMeters,
-                durationRemainingSeconds = route.durationSeconds + bundle.delaySeconds,
-                trafficDelaySeconds = bundle.delaySeconds,
-                distanceToManeuverMeters = route.maneuvers.getOrNull(1)?.distanceMeters ?: 0.0,
             )
+
+            // Both kinds of drive get the ongoing notification, so a simulation can be reopened or
+            // ended from it like a real drive.
+            startForegroundService()
+            observeZoneLayers()
+            startSession(route.id, simulated, drive)
 
             // If resuming mid-route, recompute the derived state (remaining line, ETA, upcoming
             // manoeuvre) at the saved position so the screen and notification are correct at once.
@@ -250,12 +270,6 @@ class NavigationEngine @Inject constructor(
                 geometry.getOrNull(progressIndex)?.let { applyProgress(it, 0f, 0.0) }
             }
 
-            prefetchRouteClips(route)
-            observeZoneLayers()
-
-            // Both kinds of drive get the ongoing notification, so a simulation can be reopened or
-            // ended from it like a real drive.
-            startForegroundService()
             if (simulated) {
                 startLoop()
             } else {
@@ -263,8 +277,47 @@ class NavigationEngine @Inject constructor(
                 startPersistLoop()
                 if (persistImmediately) persistNow()
             }
+
+            // The route's events (traffic, cameras, reports) come from the network. Guidance has
+            // already started without them; they are folded in when they arrive.
+            val bundle = (routeEventsRepository.events(route.id) as? DkResult.Success)?.value
+                ?: fallbackEvents?.takeIf { it.routeId == route.id }
+                ?: RouteEventBundle.empty(route.id)
+            if (drive != driveCounter || !isActive) return@launch
+            _state.value = _state.value.copy(
+                events = bundle,
+                remainingTraffic = remainingTrafficFrom(bundle.traffic),
+                trafficDelaySeconds = bundle.delaySeconds,
+                durationRemainingSeconds = _state.value.durationRemainingSeconds + bundle.delaySeconds,
+            )
+            prefetchRouteClips(route)
         }
         observeConnectivity()
+    }
+
+    // -- server session --------------------------------------------------------------------------
+
+    /**
+     * Records the drive on the server, so the admin console sees real drives. Best effort: no
+     * network, or a route the server will not let a session start on, never affects the drive.
+     */
+    private fun startSession(routeId: String, simulated: Boolean, drive: Long) {
+        scope.launch {
+            val id = (routingRepository.createSession(routeId, simulated) as? DkResult.Success)
+                ?.value?.id ?: return@launch
+            if (drive == driveCounter && isActive) {
+                sessionId = id
+            } else {
+                // The drive ended while the session was being created: close it right away.
+                routingRepository.endSession(id, arrived = false)
+            }
+        }
+    }
+
+    private fun endSession(arrived: Boolean) {
+        val id = sessionId ?: return
+        sessionId = null
+        scope.launch { routingRepository.endSession(id, arrived) }
     }
 
     // -- persistence -----------------------------------------------------------------------------
@@ -417,18 +470,30 @@ class NavigationEngine @Inject constructor(
         }
     }
 
+    /**
+     * The simulator drives along the route at a steady, realistic speed (the road's limit where
+     * the route knows it, otherwise a city speed), times the chosen playback speed. It moves by
+     * metres, not by route vertices, so speed and the spoken distances behave as on a real drive.
+     */
     private fun startLoop() {
         loop?.cancel()
         loop = scope.launch {
-            while (progressIndex < geometry.lastIndex) {
+            while (alongMeters < tracker.totalMeters) {
                 if (!_state.value.simulationPaused) {
-                    progressIndex++
+                    val factor = _state.value.simulationSpeed.coerceAtLeast(1)
+                    alongMeters = (alongMeters + simulatedSpeedMps() * factor * TICK_MS / 1000.0)
+                        .coerceAtMost(tracker.totalMeters)
                     tick()
                 }
-                delay(TICK_MS / _state.value.simulationSpeed.coerceAtLeast(1))
+                delay(TICK_MS)
             }
             onArrived()
         }
+    }
+
+    private fun simulatedSpeedMps(): Double {
+        val limitKmh = _state.value.route?.speedLimitAt(progressIndex)?.kmh
+        return (limitKmh?.toDouble() ?: SIMULATED_KMH) / 3.6
     }
 
     private fun startRealFeed() {
@@ -442,19 +507,27 @@ class NavigationEngine @Inject constructor(
                     announceGps(VoiceCue.GPS_RECOVERED)
                 }
                 val previous = _state.value.currentLocation
-                progressIndex = nearestIndex(fix.location, progressIndex)
+                // On the route, the driver is drawn on the road line and progress advances; off
+                // it, progress holds and the raw position is shown (and off-route handling runs).
+                val located = tracker.locate(fix.location, progressIndex)
+                val onRoute = located != null && located.offsetMeters <= OFF_ROUTE_THRESHOLD_METERS
+                if (onRoute) {
+                    progressIndex = located!!.segmentIndex
+                    alongMeters = located.alongMeters
+                }
+                val shown = if (onRoute) located!!.point else fix.location
 
                 val heading = fix.bearingDegrees
                     ?: previous
-                        ?.takeIf { Geo.distanceMeters(it, fix.location) >= MIN_HEADING_MOVE_METERS }
-                        ?.let { Geo.bearingDegrees(it, fix.location) }
+                        ?.takeIf { Geo.distanceMeters(it, shown) >= MIN_HEADING_MOVE_METERS }
+                        ?.let { Geo.bearingDegrees(it, shown) }
                     ?: _state.value.headingDegrees
                 val speed = fix.speedMps ?: 0.0
 
                 trackOffRoute(fix.location, heading)
-                applyProgress(fix.location, heading, speed)
+                applyProgress(shown, heading, speed)
 
-                if (progressIndex >= geometry.lastIndex) onArrived()
+                if (onRoute && tracker.totalMeters - alongMeters <= ARRIVAL_METERS) onArrived()
             }
         }
     }
@@ -510,7 +583,7 @@ class NavigationEngine @Inject constructor(
         if (rerouteJob?.isActive == true) return
         val destination = tripStore.destination.value?.location ?: geometry.lastOrNull() ?: return
         _state.value = _state.value.copy(rerouting = true, status = NavigationStatus.REROUTING)
-        _voicePrompts.tryEmit(R.string.nav_rerouting)
+        speakText(R.string.nav_rerouting)
         rerouteJob = scope.launch {
             val snapshot = sessionStore.snapshot()
             val result = routingRepository.computeRoute(
@@ -543,12 +616,12 @@ class NavigationEngine @Inject constructor(
 
     private suspend fun replaceRoute(route: RouteResult) {
         tripStore.setRoute(route)
-        geometry = route.geometry.points()
-        cumulative = cumulativeDistances(geometry)
+        tracker = RouteTracker(route.geometry.points())
         progressIndex = 0
+        alongMeters = 0.0
         lastUpcomingIndex = -1
         offRouteFixes = 0
-        announcedManeuverRungs.clear()
+        announcer.reset()
         announcedEvents.clear()
         val bundle = (routeEventsRepository.events(route.id) as? DkResult.Success)?.value
             ?: RouteEventBundle.empty(route.id)
@@ -574,22 +647,7 @@ class NavigationEngine @Inject constructor(
         applyZoneFilter()
     }
 
-    private fun nearestIndex(location: LatLng, from: Int): Int {
-        if (geometry.isEmpty()) return 0
-        val start = (from - LOOK_BACK_STEPS).coerceAtLeast(0)
-        var best = from.coerceIn(0, geometry.lastIndex)
-        var bestDist = Double.MAX_VALUE
-        for (i in start..geometry.lastIndex) {
-            val d = Geo.distanceMeters(location, geometry[i])
-            if (d < bestDist) {
-                bestDist = d
-                best = i
-            }
-        }
-        return best
-    }
-
-    private fun progressedMeters(): Double = cumulative.getOrNull(progressIndex) ?: 0.0
+    private fun progressedMeters(): Double = alongMeters
 
     private fun remainingFrom(location: LatLng): List<LatLng> {
         if (geometry.isEmpty()) return listOf(location)
@@ -600,33 +658,48 @@ class NavigationEngine @Inject constructor(
         }
     }
 
-    private fun remainingTrafficFrom(): List<TrafficSegment> =
-        _state.value.events.traffic.mapNotNull { segment ->
+    private fun remainingTrafficFrom(
+        traffic: List<TrafficSegment> = _state.value.events.traffic,
+    ): List<TrafficSegment> =
+        traffic.mapNotNull { segment ->
             if (segment.toIndex <= progressIndex) return@mapNotNull null
             val from = (segment.fromIndex - progressIndex).coerceAtLeast(0)
             val to = (segment.toIndex - progressIndex).coerceAtLeast(from)
             segment.copy(fromIndex = from, toIndex = to)
         }
 
+    /** One simulator step: place the driver at [alongMeters] and apply it like a GPS fix. */
     private fun tick() {
+        val located = tracker.pointAt(alongMeters) ?: return
+        progressIndex = located.segmentIndex
         val previous = _state.value.currentLocation
-        val location = geometry.getOrNull(progressIndex) ?: return
-        val heading = previous?.let { Geo.bearingDegrees(it, location) } ?: _state.value.headingDegrees
-        val speed = previous?.let { Geo.distanceMeters(it, location) / (TICK_MS / 1000.0) } ?: 0.0
-        applyProgress(location, heading, speed)
+        val heading = previous
+            ?.takeIf { Geo.distanceMeters(it, located.point) >= MIN_HEADING_MOVE_METERS / 3 }
+            ?.let { Geo.bearingDegrees(it, located.point) }
+            ?: _state.value.headingDegrees
+        val speed = if (_state.value.simulationPaused) 0.0 else simulatedSpeedMps()
+        applyProgress(located.point, heading, speed)
     }
 
     private fun applyProgress(location: LatLng, heading: Float, speed: Double) {
         val route = _state.value.route ?: return
-        val fraction = progressIndex.toDouble() / geometry.lastIndex.coerceAtLeast(1)
+        val fraction = (alongMeters / tracker.totalMeters.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
 
-        val upcomingIndex = route.maneuvers.indexOfFirst { it.geometryIndex >= progressIndex }
+        // A manoeuvre is passed once the driver is beyond its point along the route. Distances are
+        // along the road, not in a straight line, so a winding road does not shorten them.
+        val upcomingIndex = route.maneuvers
+            .indexOfFirst { tracker.alongAt(it.geometryIndex) > alongMeters + PASSED_TOLERANCE_METERS }
             .let { if (it < 0) route.maneuvers.lastIndex else it }
         val toManeuver = route.maneuvers.getOrNull(upcomingIndex)
-        val distanceToManeuver = toManeuver?.let { Geo.distanceMeters(location, it.point) } ?: 0.0
+        val distanceToManeuver = toManeuver
+            ?.let { (tracker.alongAt(it.geometryIndex) - alongMeters).coerceAtLeast(0.0) }
+            ?: 0.0
 
         if (lastUpcomingIndex in 0 until upcomingIndex) {
+            // Passed one or more manoeuvres: whatever is still being said about them is stale,
+            // and none of their remaining stages may be spoken late.
             voicePlayer.dropStale()
+            for (i in lastUpcomingIndex until upcomingIndex) announcer.markDone(i)
         }
         lastUpcomingIndex = upcomingIndex
 
@@ -655,7 +728,7 @@ class NavigationEngine @Inject constructor(
             simulationProgress = fraction.toFloat(),
         )
 
-        announceManeuver(upcomingIndex, toManeuver, distanceToManeuver)
+        announceManeuver(upcomingIndex, toManeuver, distanceToManeuver, speed)
         updateEventAlert()
         checkTripwire(location, heading)
     }
@@ -711,13 +784,27 @@ class NavigationEngine @Inject constructor(
     )
 
     private fun emitCue(cue: VoiceCue, bucketMeters: Int, urgent: Boolean) {
-        _announcements.tryEmit(
+        speak(
             Announcement(
                 id = announcementId++,
                 urgent = urgent,
                 bucketMeters = bucketMeters,
                 cue = cue,
             )
+        )
+    }
+
+    /**
+     * Says an announcement. The engine speaks for itself, so guidance is heard whether or not the
+     * navigation screen is showing (the app in the background, or the screen not yet attached).
+     */
+    private fun speak(announcement: Announcement) {
+        voicePlayer.submit(SpokenInstructions.build(voiceContext, announcement))
+    }
+
+    private fun speakText(res: Int) {
+        voicePlayer.submit(
+            SpokenInstruction(clipKeys = emptyList(), text = voiceContext.getString(res), urgent = false),
         )
     }
 
@@ -751,26 +838,15 @@ class NavigationEngine @Inject constructor(
         }
     }
 
-    private fun announceManeuver(index: Int, maneuver: Maneuver?, distance: Double) {
+    /** Speaks the upcoming manoeuvre when [ManeuverAnnouncer] says this is the moment for it. */
+    private fun announceManeuver(index: Int, maneuver: Maneuver?, distance: Double, speedMps: Double) {
         maneuver ?: return
-        for (rung in VoicePhrase.ANNOUNCE_RUNGS_METERS) {
-            if (rung == 0) continue
-            if (distance <= rung && !announcedManeuverRungs.contains("$index:$rung")) {
-                VoicePhrase.ANNOUNCE_RUNGS_METERS
-                    .filter { it >= rung }
-                    .forEach { announcedManeuverRungs.add("$index:$it") }
-                emitManeuver(maneuver, rung)
-                return
-            }
-        }
-        if (distance <= NOW_THRESHOLD_METERS && !announcedManeuverRungs.contains("$index:0")) {
-            announcedManeuverRungs.add("$index:0")
-            emitManeuver(maneuver, 0)
-        }
+        val bucket = announcer.decide(index, distance, speedMps) ?: return
+        emitManeuver(maneuver, bucket)
     }
 
     private fun emitManeuver(maneuver: Maneuver, bucket: Int) {
-        _announcements.tryEmit(
+        speak(
             Announcement(
                 id = announcementId++,
                 urgent = false,
@@ -832,7 +908,7 @@ class NavigationEngine @Inject constructor(
         }
         if (!announcedEvents.contains(event.id)) {
             announcedEvents.add(event.id)
-            _announcements.tryEmit(
+            speak(
                 Announcement(
                     id = announcementId++,
                     urgent = event.isZone,
@@ -853,19 +929,21 @@ class NavigationEngine @Inject constructor(
 
     // -- user actions (forwarded from the view model) --------------------------------------------
 
-    fun speak(instruction: SpokenInstruction) {
-        voicePlayer.submit(instruction)
-    }
-
     /**
      * Says the upcoming instruction again, at the current distance, on demand (a tap on the
-     * banner). It bypasses the once-per-rung bookkeeping, which only governs automatic prompts.
+     * banner). It bypasses the per-stage bookkeeping, which only governs automatic prompts.
      */
     fun repeatInstruction() {
         val route = _state.value.route ?: return
         val index = (_state.value.currentManeuverIndex + 1).coerceAtMost(route.maneuvers.lastIndex)
         val maneuver = route.maneuvers.getOrNull(index) ?: return
-        emitManeuver(maneuver, VoicePhrase.snapToRung(_state.value.distanceToManeuverMeters))
+        val distance = _state.value.distanceToManeuverMeters
+        val bucket = if (distance <= ManeuverAnnouncer.nowMeters(_state.value.speedMps)) {
+            0
+        } else {
+            ManeuverAnnouncer.spokenRung(distance)
+        }
+        emitManeuver(maneuver, bucket)
     }
 
     fun toggleMute() {
@@ -884,17 +962,27 @@ class NavigationEngine @Inject constructor(
         _state.value = _state.value.copy(simulationSpeed = clamped)
     }
 
+    /** Simulation only: moves to just before the next manoeuvre, so its "now" prompt is heard. */
     fun jumpToNextManeuver() {
         val route = _state.value.route ?: return
-        val next = route.maneuvers.firstOrNull { it.geometryIndex > progressIndex }
-        progressIndex = (next?.geometryIndex ?: geometry.lastIndex).coerceAtMost(geometry.lastIndex)
+        val next = route.maneuvers.firstOrNull {
+            tracker.alongAt(it.geometryIndex) > alongMeters + JUMP_LEAD_METERS + PASSED_TOLERANCE_METERS
+        }
+        alongMeters = next?.let { tracker.alongAt(it.geometryIndex) - JUMP_LEAD_METERS } ?: tracker.totalMeters
         resumeAt()
     }
 
+    /** Simulation only: moves back to just before the previous manoeuvre. */
     fun jumpToPreviousManeuver() {
         val route = _state.value.route ?: return
-        val prev = route.maneuvers.lastOrNull { it.geometryIndex < progressIndex - 1 }
-        progressIndex = (prev?.geometryIndex ?: 0).coerceIn(0, geometry.lastIndex)
+        val prev = route.maneuvers.lastOrNull {
+            tracker.alongAt(it.geometryIndex) < alongMeters - JUMP_LEAD_METERS * 2
+        }
+        alongMeters = ((prev?.let { tracker.alongAt(it.geometryIndex) } ?: 0.0) - JUMP_LEAD_METERS)
+            .coerceAtLeast(0.0)
+        // Going back makes the earlier manoeuvres current again; let them be spoken again.
+        announcer.reset()
+        lastUpcomingIndex = -1
         resumeAt()
     }
 
@@ -908,7 +996,9 @@ class NavigationEngine @Inject constructor(
 
     fun restart() {
         progressIndex = 0
-        announcedManeuverRungs.clear()
+        alongMeters = 0.0
+        lastUpcomingIndex = -1
+        announcer.reset()
         announcedEvents.clear()
         _state.value = _state.value.copy(
             status = NavigationStatus.NAVIGATING,
@@ -960,6 +1050,7 @@ class NavigationEngine @Inject constructor(
         _state.value = _state.value.copy(status = NavigationStatus.ARRIVED)
         analytics.track("navigation_arrived")
         cancelLoops()
+        endSession(arrived = true)
         stopForegroundService()
         clearPersisted()
     }
@@ -968,7 +1059,11 @@ class NavigationEngine @Inject constructor(
      *  free for the next drive. */
     fun stop() {
         if (isActive) analytics.track("navigation_stopped")
+        // Any work still pending for this drive (the start-up launch, the session request) sees
+        // a newer counter and drops its result.
+        driveCounter++
         cancelLoops()
+        endSession(arrived = false)
         connectivityJob?.cancel()
         _state.value = _state.value.copy(status = NavigationStatus.CANCELLED)
         stopForegroundService()
@@ -989,19 +1084,17 @@ class NavigationEngine @Inject constructor(
     private fun exitClipKeys(route: RouteResult): List<String> =
         route.maneuvers.mapNotNull { VoiceInstruction.exitKey(it.action, it.exitNumber) }
 
-    private fun cumulativeDistances(geometry: List<LatLng>): List<Double> {
-        if (geometry.isEmpty()) return emptyList()
-        val out = DoubleArray(geometry.size)
-        for (i in 1 until geometry.size) {
-            out[i] = out[i - 1] + Geo.distanceMeters(geometry[i - 1], geometry[i])
-        }
-        return out.toList()
-    }
-
     private companion object {
         const val TICK_MS = 220L
         val SIMULATION_SPEEDS = listOf(1, 2, 4, 8)
-        const val NOW_THRESHOLD_METERS = 25.0
+        /** The simulator's speed where the route has no speed limit for the road. */
+        const val SIMULATED_KMH = 50.0
+        /** Within this distance of the end of the route (along it) the driver has arrived. */
+        const val ARRIVAL_METERS = 30.0
+        /** A manoeuvre counts as passed once the driver is this far beyond its point. */
+        const val PASSED_TOLERANCE_METERS = 1.0
+        /** Simulator jumps land this far before a manoeuvre. */
+        const val JUMP_LEAD_METERS = 40.0
         const val ZONE_TRIGGER_METERS = 500.0
         const val REPORT_TRIGGER_METERS = 350.0
         /** Cameras are announced early enough to settle to the limit; crossings a bit later. */
@@ -1015,8 +1108,7 @@ class NavigationEngine @Inject constructor(
         const val SPEEDING_REPEAT_MS = 60_000L
         const val SPEEDING_REPEAT_METERS = 500.0
         const val MIN_HEADING_MOVE_METERS = 3.0
-        const val LOOK_BACK_STEPS = 2
-        const val OFF_ROUTE_THRESHOLD_METERS = 45.0
+        const val OFF_ROUTE_THRESHOLD_METERS = RouteTracker.ON_ROUTE_METERS
         const val OFF_ROUTE_MIN_FIXES = 2
         /** How far ahead the tripwire looks for a zone, along the route or the heading. */
         const val ZONE_LOOKAHEAD_METERS = 400.0

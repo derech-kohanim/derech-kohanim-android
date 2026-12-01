@@ -15,7 +15,6 @@ import com.abaye.derechkohanim.data.model.RouteEventType
 import com.abaye.derechkohanim.data.model.RouteResult
 import com.abaye.derechkohanim.data.model.Stringency
 import com.abaye.derechkohanim.nav.NavigationEngine
-import com.abaye.derechkohanim.voice.SpokenInstruction
 import com.abaye.derechkohanim.voice.VoiceCue
 import javax.inject.Inject
 
@@ -153,16 +152,12 @@ class NavigationViewModel @Inject constructor(
     fun clearMarks() = driveMarks.clear()
 
     val state: StateFlow<NavigationState> = engine.state
-    val announcements: SharedFlow<Announcement> = engine.announcements
-    val voicePrompts: SharedFlow<Int> = engine.voicePrompts
     val reportAdded: SharedFlow<Unit> = engine.reportAdded
 
     init {
         // Attach to the running drive, or start one from the trip if none is running yet.
         engine.attach()
     }
-
-    fun speak(instruction: SpokenInstruction) = engine.speak(instruction)
 
     fun toggleMute() = engine.toggleMute()
 

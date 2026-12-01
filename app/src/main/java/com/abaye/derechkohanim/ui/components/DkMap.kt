@@ -257,6 +257,8 @@ fun DkMap(
      */
     onVisibleBoundsChange: ((ZoneFilter.GeoBounds) -> Unit)? = null,
     currentLocation: LatLng? = null,
+    /** While driving: the heading, which turns the location marker into the navigation arrow. */
+    currentHeading: Float? = null,
     routeIsClean: Boolean = true,
     interactive: Boolean = true,
 ) {
@@ -301,6 +303,7 @@ fun DkMap(
             onMapClick = onMapClick,
             onVisibleBoundsChange = onVisibleBoundsChange,
             currentLocation = currentLocation,
+            currentHeading = currentHeading,
             routeIsClean = routeIsClean,
             interactive = interactive,
             colors = colors,
@@ -321,6 +324,7 @@ fun DkMap(
             onMapClick = onMapClick,
             onVisibleBoundsChange = onVisibleBoundsChange,
             currentLocation = currentLocation,
+            currentHeading = currentHeading,
             routeIsClean = routeIsClean,
             interactive = interactive,
             providerState = providerState,

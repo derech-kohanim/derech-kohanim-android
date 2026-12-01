@@ -95,9 +95,6 @@ import com.abaye.derechkohanim.ui.icons.maneuverGlyph
 import com.abaye.derechkohanim.ui.icons.maneuverLabelRes
 import com.abaye.derechkohanim.ui.icons.zoneWarningIcon
 import com.abaye.derechkohanim.ui.screens.onboarding.stringencyTitleRes
-import com.abaye.derechkohanim.voice.SpokenInstruction
-import com.abaye.derechkohanim.voice.VoiceInstruction
-import com.abaye.derechkohanim.voice.VoicePhrase
 import com.abaye.derechkohanim.ui.theme.DkNavTextStyles
 import com.abaye.derechkohanim.ui.theme.DerechKohanimTheme
 import com.abaye.derechkohanim.ui.theme.DkTheme
@@ -121,22 +118,7 @@ fun NavigationRoute(
         if (state.status == NavigationStatus.CANCELLED && !leavingForReport) onFinished()
     }
 
-    // The spoken phrase is assembled here from the announcement's structured parts, never
-    // from the banner text. Then it is handed to the player, which never blocks navigation.
-    LaunchedEffect(Unit) {
-        viewModel.announcements.collect { announcement ->
-            viewModel.speak(buildSpokenInstruction(context, announcement))
-        }
-    }
-
-    // Ready-made prompts (e.g. rerouting) are spoken as plain text through the same player.
-    LaunchedEffect(Unit) {
-        viewModel.voicePrompts.collect { res ->
-            viewModel.speak(
-                SpokenInstruction(clipKeys = emptyList(), text = context.getString(res), urgent = false)
-            )
-        }
-    }
+    // Guidance is spoken by the engine itself, so it is heard whether or not this screen shows.
 
     NavigationScreen(
         state = state,
@@ -172,44 +154,6 @@ fun NavigationRoute(
             onFinished()
         },
     )
-}
-
-private fun buildSpokenInstruction(
-    context: Context,
-    announcement: Announcement,
-): SpokenInstruction {
-    val cue = announcement.cue
-    return if (cue != null) {
-        SpokenInstruction(
-            clipKeys = VoiceInstruction.cueClipKeys(cue, announcement.bucketMeters),
-            text = VoicePhrase.cue(context, cue, announcement.bucketMeters),
-            urgent = announcement.urgent,
-        )
-    } else if (announcement.maneuverAction != null) {
-        SpokenInstruction(
-            clipKeys = VoiceInstruction.maneuverClipKeys(
-                announcement.maneuverAction,
-                announcement.bucketMeters,
-                announcement.street,
-                announcement.exitNumber,
-            ),
-            text = VoicePhrase.maneuver(
-                context,
-                announcement.maneuverAction,
-                announcement.bucketMeters,
-                announcement.street,
-                announcement.exitNumber,
-            ),
-            urgent = announcement.urgent,
-        )
-    } else {
-        val kind = announcement.eventType ?: RouteEventType.HAZARD
-        SpokenInstruction(
-            clipKeys = VoiceInstruction.eventClipKeys(kind, announcement.bucketMeters),
-            text = VoicePhrase.event(context, kind, announcement.eventTitle, announcement.bucketMeters),
-            urgent = announcement.urgent,
-        )
-    }
 }
 
 @Composable
@@ -314,6 +258,7 @@ fun NavigationScreen(
             zones = state.zones,
             dangerZones = state.dangerZones,
             currentLocation = state.currentLocation,
+            currentHeading = state.headingDegrees,
             routeIsClean = state.verifiedClean,
             interactive = false,
         )

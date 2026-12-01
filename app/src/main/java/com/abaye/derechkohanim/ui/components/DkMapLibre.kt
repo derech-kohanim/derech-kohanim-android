@@ -117,6 +117,7 @@ internal fun MapLibreDkMap(
     onMapClick: ((LatLng) -> Unit)?,
     onVisibleBoundsChange: ((ZoneFilter.GeoBounds) -> Unit)?,
     currentLocation: LatLng?,
+    currentHeading: Float?,
     routeIsClean: Boolean,
     interactive: Boolean,
     colors: DkColors,
@@ -214,7 +215,7 @@ internal fun MapLibreDkMap(
     LaunchedEffect(
         readyStyle, zones, dangerZones, routePoints, naiveRoutePoints,
         alternativeRoutes, unavoidedRoutePoints, trafficSegments, eventMarkers,
-        currentLocation, routeIsClean,
+        currentLocation, currentHeading, routeIsClean,
     ) {
         val s = readyStyle ?: return@LaunchedEffect
         updateOverlays(
@@ -229,6 +230,7 @@ internal fun MapLibreDkMap(
             trafficSegments = trafficSegments,
             eventMarkers = eventMarkers,
             currentLocation = currentLocation,
+            currentHeading = currentHeading,
             routeIsClean = routeIsClean,
         )
     }
@@ -326,8 +328,11 @@ private const val LAYER_ROUTE_ACTIVE = "dk-route-active"
 private const val LAYER_TRAFFIC = "dk-traffic-line"
 private const val LAYER_EVENTS = "dk-events-circle"
 private const val LAYER_ME = "dk-me-circle"
+private const val LAYER_ME_PUCK = "dk-me-puck"
+private const val IMG_PUCK = "dk-me-puck-img"
 
 private const val PROP_COLOR = "dk-color"
+private const val PROP_BEARING = "dk-bearing"
 
 /**
  * Adds every overlay source (initially empty) and its layer, in the correct stacking order:
@@ -434,14 +439,26 @@ private fun addOverlayLayers(style: Style) {
             PropertyFactory.circleStrokeWidth(2f),
         )
     )
-    // Current-location marker (azure dot with white ring).
+    // Current-location marker: an azure dot with a white ring when there is no heading (browsing
+    // the map), the navigation arrow turned to the heading while driving.
     style.addLayer(
         CircleLayer(LAYER_ME, SRC_ME).withProperties(
             PropertyFactory.circleColor(ME_COLOR.toArgb()),
             PropertyFactory.circleRadius(8f),
             PropertyFactory.circleStrokeColor(Color.White.toArgb()),
             PropertyFactory.circleStrokeWidth(3f),
-        )
+        ).withFilter(Expression.not(Expression.has(PROP_BEARING)))
+    )
+    style.addImage(IMG_PUCK, NavPuck.bitmap)
+    style.addLayer(
+        SymbolLayer(LAYER_ME_PUCK, SRC_ME).withProperties(
+            PropertyFactory.iconImage(IMG_PUCK),
+            PropertyFactory.iconRotate(Expression.get(PROP_BEARING)),
+            PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+            PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP),
+            PropertyFactory.iconAllowOverlap(true),
+            PropertyFactory.iconIgnorePlacement(true),
+        ).withFilter(Expression.has(PROP_BEARING))
     )
 }
 
@@ -457,6 +474,7 @@ private fun updateOverlays(
     trafficSegments: List<TrafficSegment>,
     eventMarkers: List<RouteEvent>,
     currentLocation: LatLng?,
+    currentHeading: Float?,
     routeIsClean: Boolean,
 ) {
     // Zones.
@@ -520,7 +538,9 @@ private fun updateOverlays(
     })
     // Current location.
     style.setGeoJson(SRC_ME, currentLocation?.let {
-        listOf(Feature.fromGeometry(Point.fromLngLat(it.lng, it.lat)))
+        val me = Feature.fromGeometry(Point.fromLngLat(it.lng, it.lat))
+        currentHeading?.let { heading -> me.addNumberProperty(PROP_BEARING, heading) }
+        listOf(me)
     } ?: emptyList())
 }
 
