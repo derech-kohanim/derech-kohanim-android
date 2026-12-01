@@ -1,5 +1,6 @@
 package com.abaye.derechkohanim.ui.components
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -84,6 +85,7 @@ internal fun GoogleDkMap(
     controller: DkMapController,
     modifier: Modifier,
     routePoints: List<LatLng>,
+    traveledRoutePoints: List<LatLng>,
     naiveRoutePoints: List<LatLng>,
     alternativeRoutes: List<List<LatLng>>,
     unavoidedRoutePoints: List<LatLng>,
@@ -98,6 +100,7 @@ internal fun GoogleDkMap(
     currentHeading: Float?,
     routeIsClean: Boolean,
     interactive: Boolean,
+    contentPadding: PaddingValues,
     providerState: MapProviderState?,
     colors: DkColors,
 ) {
@@ -143,6 +146,7 @@ internal fun GoogleDkMap(
     GoogleMap(
         modifier = modifier.fillMaxSize(),
         cameraPositionState = cameraPositionState,
+        contentPadding = contentPadding,
         properties = MapProperties(isMyLocationEnabled = false),
         onMapLoaded = {
             mapLoaded = true
@@ -235,6 +239,16 @@ internal fun GoogleDkMap(
         // brighter, narrower active line - so it reads with depth, Waze style. zIndex keeps the
         // casing below the active line and both above the alternatives. An unverified route keeps
         // its warning treatment: a danger active over a darker danger casing.
+        // The stretch already driven, in grey beneath the route ahead, so the driver sees where
+        // they have been.
+        if (traveledRoutePoints.size >= 2) {
+            Polyline(
+                points = traveledRoutePoints.map { GmsLatLng(it.lat, it.lng) },
+                color = TRAVELED_COLOR,
+                width = ROUTE_WIDTH,
+                zIndex = ROUTE_Z_ALT,
+            )
+        }
         if (routePoints.isNotEmpty()) {
             val pts = routePoints.map { GmsLatLng(it.lat, it.lng) }
             val casingColor = if (routeIsClean) ROUTE_CASING_COLOR else ROUTE_CASING_DANGER
@@ -318,3 +332,4 @@ private fun markerHue(event: RouteEvent): Float = when (event.type) {
 private const val GOOGLE_LOAD_TIMEOUT_MS = 7_000L
 /** Above routes and event markers. */
 private const val ME_Z_INDEX = 10f
+private val TRAVELED_COLOR = androidx.compose.ui.graphics.Color(0xFF9AA0A6)

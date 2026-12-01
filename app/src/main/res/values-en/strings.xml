@@ -651,4 +651,11 @@
     <string name="route_saved_star">Saved in your places</string>
     <string name="route_saved_removed">Removed from your saved places</string>
     <string name="service_notification_end">End navigation</string>
+    <string name="nav_more_actions">More actions</string>
+    <string name="nav_fewer_actions">Close actions</string>
+    <string name="nav_simulation_short">Demo</string>
+    <string name="nav_drive_summary">%1$s · %2$s</string>
+    <string name="nav_on_route_title">On the route</string>
+    <string name="nav_on_route_empty">No alerts on the route ahead</string>
+    <string name="cd_repeat_instruction_hint">Long press repeats the instruction</string>
 </resources>

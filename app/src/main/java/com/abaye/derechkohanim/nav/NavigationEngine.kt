@@ -693,6 +693,16 @@ class NavigationEngine @Inject constructor(
         }
     }
 
+    /** The route from its start to [location], for the grey "already driven" line. */
+    private fun traveledTo(location: LatLng): List<LatLng> {
+        if (geometry.isEmpty()) return emptyList()
+        val end = (progressIndex + 1).coerceIn(0, geometry.size)
+        return buildList(end + 1) {
+            addAll(geometry.subList(0, end))
+            add(location)
+        }
+    }
+
     private fun remainingTrafficFrom(
         traffic: List<TrafficSegment> = _state.value.events.traffic,
     ): List<TrafficSegment> =
@@ -752,6 +762,8 @@ class NavigationEngine @Inject constructor(
             speedLimitKmh = limit,
             speeding = speeding,
             remainingRoutePoints = remainingFrom(location),
+            traveledRoutePoints = traveledTo(location),
+            progressMeters = alongMeters,
             remainingTraffic = remainingTrafficFrom(),
             headingDegrees = heading,
             speedMps = speed,

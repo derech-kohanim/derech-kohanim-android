@@ -653,4 +653,11 @@
     <string name="route_saved_star">שמור במקומות השמורים</string>
     <string name="route_saved_removed">הוסר מהמקומות השמורים</string>
     <string name="service_notification_end">סיום ניווט</string>
+    <string name="nav_more_actions">פעולות נוספות</string>
+    <string name="nav_fewer_actions">סגור פעולות</string>
+    <string name="nav_simulation_short">הרצה</string>
+    <string name="nav_drive_summary">%1$s · %2$s</string>
+    <string name="nav_on_route_title">על המסלול</string>
+    <string name="nav_on_route_empty">אין התראות על המסלול שלפניך</string>
+    <string name="cd_repeat_instruction_hint">לחיצה ארוכה משמיעה שוב את ההנחיה</string>
 </resources>

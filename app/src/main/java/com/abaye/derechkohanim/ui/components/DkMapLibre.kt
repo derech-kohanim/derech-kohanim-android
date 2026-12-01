@@ -1,6 +1,9 @@
 package com.abaye.derechkohanim.ui.components
 
 import android.graphics.PointF
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +68,9 @@ private class MapLibreCameraBackend(val map: MapLibreMap) : MapCameraBackend {
         )
     }
 
+    /** Space kept clear for overlays, in px (left, top, right, bottom), as Google's contentPadding. */
+    var paddingPx = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
+
     override fun move(target: LatLng, zoom: Float, bearing: Float, tilt: Float) {
         runCatching {
             val pos = MlCameraPosition.Builder()
@@ -72,6 +78,7 @@ private class MapLibreCameraBackend(val map: MapLibreMap) : MapCameraBackend {
                 .zoom(zoom.toDouble())
                 .bearing(bearing.toDouble())
                 .tilt(tilt.toDouble())
+                .padding(paddingPx)
                 .build()
             map.moveCamera(CameraUpdateFactory.newCameraPosition(pos))
         }
@@ -106,6 +113,7 @@ internal fun MapLibreDkMap(
     controller: DkMapController,
     modifier: Modifier,
     routePoints: List<LatLng>,
+    traveledRoutePoints: List<LatLng>,
     naiveRoutePoints: List<LatLng>,
     alternativeRoutes: List<List<LatLng>>,
     unavoidedRoutePoints: List<LatLng>,
@@ -120,9 +128,12 @@ internal fun MapLibreDkMap(
     currentHeading: Float?,
     routeIsClean: Boolean,
     interactive: Boolean,
+    contentPadding: PaddingValues,
     colors: DkColors,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val lifecycleOwner = LocalLifecycleOwner.current
     // The map click listener is installed once at style load; keep it reading the latest callbacks
     // (pick-start mode toggles the effect of onMapClick) rather than the ones captured back then.
@@ -137,6 +148,7 @@ internal fun MapLibreDkMap(
 
     var style by remember { mutableStateOf<Style?>(null) }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var backend by remember { mutableStateOf<MapLibreCameraBackend?>(null) }
 
     // MapLibre reports camera changes through listeners rather than snapshot state, so each one just
     // bumps this counter and the collector below turns the stream into throttled viewport reports.
@@ -183,7 +195,9 @@ internal fun MapLibreDkMap(
                 addOverlayLayers(loaded)
                 map = ready
                 style = loaded
-                controller.attach(MapLibreCameraBackend(ready))
+                val cameraBackend = MapLibreCameraBackend(ready)
+                backend = cameraBackend
+                controller.attach(cameraBackend)
 
                 // Both are needed: move fires continuously through a gesture or an animation, idle
                 // only once it settles, and the throttle downstream collapses the two into one
@@ -213,9 +227,8 @@ internal fun MapLibreDkMap(
     // Push overlay data to the sources whenever it changes (once the style is ready).
     val readyStyle = style
     LaunchedEffect(
-        readyStyle, zones, dangerZones, routePoints, naiveRoutePoints,
-        alternativeRoutes, unavoidedRoutePoints, trafficSegments, eventMarkers,
-        currentLocation, currentHeading, routeIsClean,
+        readyStyle, zones, dangerZones, routePoints, traveledRoutePoints, naiveRoutePoints,
+        alternativeRoutes, unavoidedRoutePoints, trafficSegments, eventMarkers, routeIsClean,
     ) {
         val s = readyStyle ?: return@LaunchedEffect
         updateOverlays(
@@ -224,15 +237,34 @@ internal fun MapLibreDkMap(
             zones = zones,
             dangerZones = dangerZones,
             routePoints = routePoints,
+            traveledRoutePoints = traveledRoutePoints,
             naiveRoutePoints = naiveRoutePoints,
             alternativeRoutes = alternativeRoutes,
             unavoidedRoutePoints = unavoidedRoutePoints,
             trafficSegments = trafficSegments,
             eventMarkers = eventMarkers,
-            currentLocation = currentLocation,
-            currentHeading = currentHeading,
             routeIsClean = routeIsClean,
         )
+    }
+
+    // The location marker moves every frame while following (the glide), so it has its own small
+    // update instead of rewriting every overlay source with it.
+    LaunchedEffect(readyStyle, currentLocation, currentHeading) {
+        val s = readyStyle ?: return@LaunchedEffect
+        updateLocation(s, currentLocation, currentHeading)
+    }
+
+    // The overlay clearance, in px, applied to every camera move (Google takes contentPadding).
+    LaunchedEffect(backend, contentPadding, density, layoutDirection) {
+        val b = backend ?: return@LaunchedEffect
+        with(density) {
+            b.paddingPx = doubleArrayOf(
+                contentPadding.calculateLeftPadding(layoutDirection).toPx().toDouble(),
+                contentPadding.calculateTopPadding().toPx().toDouble(),
+                contentPadding.calculateRightPadding(layoutDirection).toPx().toDouble(),
+                contentPadding.calculateBottomPadding().toPx().toDouble(),
+            )
+        }
     }
 
     // Report what the camera actually shows, so the caller can clip the zone layers to it. The
@@ -312,6 +344,7 @@ private const val SRC_NAIVE = "dk-naive-src"
 private const val SRC_UNAVOIDED = "dk-unavoided-src"
 private const val SRC_ALT = "dk-alt-src"
 private const val SRC_ROUTE = "dk-route-src"
+private const val SRC_TRAVELED = "dk-traveled-src"
 private const val SRC_TRAFFIC = "dk-traffic-src"
 private const val SRC_EVENTS = "dk-events-src"
 private const val SRC_ME = "dk-me-src"
@@ -324,6 +357,7 @@ private const val LAYER_NAIVE = "dk-naive-line"
 private const val LAYER_UNAVOIDED = "dk-unavoided-line"
 private const val LAYER_ALT = "dk-alt-line"
 private const val LAYER_ROUTE_CASING = "dk-route-casing"
+private const val LAYER_TRAVELED = "dk-traveled-line"
 private const val LAYER_ROUTE_ACTIVE = "dk-route-active"
 private const val LAYER_TRAFFIC = "dk-traffic-line"
 private const val LAYER_EVENTS = "dk-events-circle"
@@ -345,7 +379,7 @@ private fun addOverlayLayers(style: Style) {
     // Sources.
     listOf(
         SRC_ZONE, SRC_DANGER, SRC_NAIVE, SRC_UNAVOIDED, SRC_ALT,
-        SRC_ROUTE, SRC_TRAFFIC, SRC_EVENTS, SRC_ME,
+        SRC_TRAVELED, SRC_ROUTE, SRC_TRAFFIC, SRC_EVENTS, SRC_ME,
     ).forEach { id -> style.addSource(GeoJsonSource(id, FeatureCollection.fromFeatures(emptyList()))) }
 
     val featureColor = Expression.toColor(Expression.get(PROP_COLOR))
@@ -399,6 +433,15 @@ private fun addOverlayLayers(style: Style) {
     style.addLayer(
         LineLayer(LAYER_ALT, SRC_ALT).withProperties(
             PropertyFactory.lineColor(ROUTE_ALT_COLOR.copy(alpha = ALT_ROUTE_ALPHA).toArgb()),
+            PropertyFactory.lineWidth(ROUTE_WIDTH),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+        )
+    )
+    // The stretch already driven, grey, beneath the route ahead.
+    style.addLayer(
+        LineLayer(LAYER_TRAVELED, SRC_TRAVELED).withProperties(
+            PropertyFactory.lineColor(TRAVELED_COLOR.toArgb()),
             PropertyFactory.lineWidth(ROUTE_WIDTH),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
@@ -468,13 +511,12 @@ private fun updateOverlays(
     zones: List<ZoneFeature>,
     dangerZones: List<DangerZoneFeature>,
     routePoints: List<LatLng>,
+    traveledRoutePoints: List<LatLng>,
     naiveRoutePoints: List<LatLng>,
     alternativeRoutes: List<List<LatLng>>,
     unavoidedRoutePoints: List<LatLng>,
     trafficSegments: List<TrafficSegment>,
     eventMarkers: List<RouteEvent>,
-    currentLocation: LatLng?,
-    currentHeading: Float?,
     routeIsClean: Boolean,
 ) {
     // Zones.
@@ -515,6 +557,7 @@ private fun updateOverlays(
     )
     // Selected route: casing + active colours depend on cleanliness.
     style.setGeoJson(SRC_ROUTE, lineFeatures(routePoints, ""))
+    style.setGeoJson(SRC_TRAVELED, lineFeatures(traveledRoutePoints, ""))
     val casing = if (routeIsClean) ROUTE_CASING_COLOR else ROUTE_CASING_DANGER
     val active = if (routeIsClean) ROUTE_ACTIVE_COLOR else colors.danger
     style.getLayerAs<LineLayer>(LAYER_ROUTE_CASING)?.setProperties(PropertyFactory.lineColor(casing.toArgb()))
@@ -536,7 +579,9 @@ private fun updateOverlays(
             addStringProperty(PROP_COLOR, rgba(eventColor(event, colors)))
         }
     })
-    // Current location.
+}
+
+private fun updateLocation(style: Style, currentLocation: LatLng?, currentHeading: Float?) {
     style.setGeoJson(SRC_ME, currentLocation?.let {
         val me = Feature.fromGeometry(Point.fromLngLat(it.lng, it.lat))
         currentHeading?.let { heading -> me.addNumberProperty(PROP_BEARING, heading) }
@@ -606,3 +651,4 @@ private fun rgba(c: Color): String =
     "rgba(${(c.red * 255).roundToInt()},${(c.green * 255).roundToInt()},${(c.blue * 255).roundToInt()},${c.alpha})"
 
 private val ME_COLOR = Color(0xFF2196F3)
+private val TRAVELED_COLOR = Color(0xFF9AA0A6)

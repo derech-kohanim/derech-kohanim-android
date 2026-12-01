@@ -13,7 +13,7 @@ import android.graphics.Path
  */
 internal object NavPuck {
 
-    private const val SIZE_DP = 44f
+    private const val SIZE_DP = 58f
     private const val FILL = 0xFF1A73E8.toInt()
     private const val HALO = 0x331A73E8
     private const val OUTLINE = 0xFFFFFFFF.toInt()

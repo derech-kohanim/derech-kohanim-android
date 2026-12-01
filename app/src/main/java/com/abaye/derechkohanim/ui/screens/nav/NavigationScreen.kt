@@ -52,6 +52,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -200,6 +204,9 @@ fun NavigationScreen(
     var showStopFeedback by remember { mutableStateOf(false) }
     var reportConfirmation by remember { mutableStateOf(false) }
     var offlineReadyVisible by remember { mutableStateOf(false) }
+    var barsExpanded by remember { mutableStateOf(false) }
+    /** Height of everything docked at the bottom (simulation strip and bar), for the map. */
+    var bottomDockPx by remember { mutableIntStateOf(0) }
 
     // Surface the "ready for offline" confirmation briefly once prefetch reports done.
     LaunchedEffect(state.offlineReady) {
@@ -244,7 +251,22 @@ fun NavigationScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val screenHeight = maxHeight
+        val bottomDock = with(density) { bottomDockPx.toDp() }
+        // Waze places the car low on the screen so most of the map shows the road ahead. The
+        // camera target sits in the middle of the space the padding leaves, so a top padding of
+        // DRIVER_TOP_FRACTION of the free height puts the driver about three quarters down it.
+        val freeHeight = (screenHeight - bottomDock).coerceAtLeast(0.dp)
+        val topPadding = if (following) freeHeight * DRIVER_TOP_FRACTION else 0.dp
+        val driverY = topPadding + (freeHeight - topPadding) / 2
+        // While following, the marker rides the camera's glide; otherwise the last fix.
+        val markerLocation =
+            if (following) controller.displayedLocation ?: state.currentLocation else state.currentLocation
+        val markerHeading =
+            if (following) controller.displayedHeading ?: state.headingDegrees else state.headingDegrees
+
         DkMap(
             center = state.currentLocation ?: FALLBACK_CENTER,
             controller = controller,
@@ -253,15 +275,30 @@ fun NavigationScreen(
             zoom = DkMapController.FOLLOW_ZOOM,
             modifier = Modifier.fillMaxSize(),
             routePoints = routePoints,
+            traveledRoutePoints = state.traveledRoutePoints,
             trafficSegments = state.remainingTraffic,
             eventMarkers = state.events.events,
             zones = state.zones,
             dangerZones = state.dangerZones,
-            currentLocation = state.currentLocation,
-            currentHeading = state.headingDegrees,
+            currentLocation = markerLocation,
+            currentHeading = markerHeading,
             routeIsClean = state.verifiedClean,
             interactive = false,
+            contentPadding = PaddingValues(top = topPadding, bottom = bottomDock),
         )
+
+        // The road being driven, just under the car, as Waze shows it.
+        if (following && state.status != NavigationStatus.ARRIVED) {
+            state.currentManeuver?.let { current ->
+                StreetPill(
+                    roadRef = current.roadRef,
+                    street = current.street,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = driverY + STREET_PILL_GAP),
+                )
+            }
+        }
 
         // Top: a zone warning outranks everything and replaces the maneuver panel (spec 15.9,
         // 17.5). A report alert is shown as a lighter banner that does not hide the maneuver.
@@ -282,10 +319,10 @@ fun NavigationScreen(
             } else if (state.returnToRoute != null) {
                 ReturnToRoutePanel(guidance = state.returnToRoute, offline = state.offline)
             } else {
-                NextManeuverPanel(
+                CompactManeuverCard(
                     state = state,
+                    onOpen = { showSteps = true },
                     onRepeat = onRepeatInstruction,
-                    onOpenSteps = { showSteps = true },
                     modifier = Modifier.tourTarget(targets, NAV_BANNER),
                 )
                 NavStatusChips(state)
@@ -329,7 +366,7 @@ fun NavigationScreen(
             onToggleOrientation = { controller.headingUp = !controller.headingUp },
             onOverview = {
                 following = false
-                controller.overview(routePoints)
+                controller.overview(fullRoutePoints)
             },
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -341,7 +378,7 @@ fun NavigationScreen(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(DkTheme.spacing.s4)
-                .padding(bottom = BOTTOM_BAR_CLEARANCE),
+                .padding(bottom = bottomDock),
             horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(DkTheme.spacing.s2),
         ) {
@@ -385,26 +422,50 @@ fun NavigationScreen(
                     .padding(DkTheme.spacing.s4),
             )
         } else {
-            BottomBar(
-                state = state,
-                onToggleMute = onToggleMute,
-                onTogglePause = onTogglePause,
-                onRestart = onRestart,
-                onPreviousStep = onPreviousStep,
-                onNextStep = onNextStep,
-                onSetSpeed = onSetSpeed,
-                onOpenVoiceSettings = onOpenVoiceSettings,
-                onOpenSteps = { showSteps = true },
-                // Stopping early offers optional feedback first; the sheet's own actions stop.
-                onStop = { showStopFeedback = true },
-                onMarkProblem = onMarkProblem,
-                targets = targets,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(DkTheme.spacing.s2),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .onSizeChanged { bottomDockPx = it.height }
                     .navigationBarsPadding()
-                    .padding(DkTheme.spacing.s4),
-            )
+                    .padding(horizontal = DkTheme.spacing.s3, vertical = DkTheme.spacing.s2),
+            ) {
+                if (state.simulated) {
+                    SimulationStrip(
+                        paused = state.simulationPaused,
+                        speed = state.simulationSpeed,
+                        onTogglePause = onTogglePause,
+                        onRestart = onRestart,
+                        onPreviousStep = onPreviousStep,
+                        onNextStep = onNextStep,
+                        onSetSpeed = onSetSpeed,
+                    )
+                }
+                DriveBottomBar(
+                    state = state,
+                    expanded = barsExpanded,
+                    onToggleExpanded = { barsExpanded = !barsExpanded },
+                    onToggleMute = onToggleMute,
+                    onOpenVoiceSettings = onOpenVoiceSettings,
+                    onOpenSteps = {
+                        barsExpanded = false
+                        showSteps = true
+                    },
+                    onMarkProblem = {
+                        barsExpanded = false
+                        onMarkProblem()
+                    },
+                    // Stopping early offers optional feedback first; that sheet's actions stop.
+                    onStop = {
+                        barsExpanded = false
+                        showStopFeedback = true
+                    },
+                    muteModifier = Modifier.tourTarget(targets, NAV_MUTE),
+                    stepsModifier = Modifier.tourTarget(targets, NAV_STEPS),
+                    flagModifier = Modifier.tourTarget(targets, NAV_FLAG),
+                )
+            }
         }
 
         if (tourShown) {
@@ -433,6 +494,8 @@ fun NavigationScreen(
             maneuvers = state.route.maneuvers,
             currentIndex = state.currentManeuverIndex,
             onDismiss = { showSteps = false },
+            events = state.events.events,
+            progressMeters = state.progressMeters,
         )
     }
 
@@ -471,128 +534,6 @@ fun NavigationScreen(
  * The next manoeuvre. A tap repeats it aloud (DirGo); the list button opens the step list. Within
  * [LANES_VISIBLE_METERS] of the turn, the lanes appear under it when the map has them.
  */
-@Composable
-private fun NextManeuverPanel(
-    state: NavigationState,
-    onRepeat: () -> Unit,
-    onOpenSteps: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val colors = DkTheme.colors
-    val maneuver = state.nextManeuver ?: state.currentManeuver
-    // The instruction banner stays a solid royal fill (on-royal text), so the next action reads
-    // at a glance over any map. The second turn sits in a deeper royal strip under it.
-    val onBanner = colors.primaryContrast
-    Surface(
-        onClick = onRepeat,
-        modifier = modifier,
-        shape = RoundedCornerShape(DkTheme.radius.lg),
-        color = colors.primary,
-        contentColor = onBanner,
-    ) {
-        Column {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(DkTheme.spacing.s4),
-            ) {
-                if (maneuver != null) {
-                    val glyph = maneuverGlyph(maneuver.action)
-                    Icon(
-                        imageVector = glyph.icon,
-                        contentDescription = stringResource(maneuverLabelRes(maneuver.action)),
-                        tint = onBanner,
-                        modifier = Modifier
-                            .size(DkTheme.spacing.s12)
-                            .rotate(glyph.rotationDegrees),
-                    )
-                }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = DkTheme.spacing.s4),
-                ) {
-                    Text(
-                        text = Formatters.distance(context, state.distanceToManeuverMeters),
-                        style = DkNavTextStyles.distance,
-                        color = onBanner,
-                    )
-                    if (maneuver != null) {
-                        Text(
-                            text = stringResource(maneuverLabelRes(maneuver.action)),
-                            style = DkNavTextStyles.instruction,
-                            color = onBanner,
-                        )
-                        maneuver.street?.let { street ->
-                            Text(
-                                text = stringResource(R.string.maneuver_onto_street, street),
-                                style = DkNavTextStyles.street,
-                                color = onBanner.copy(alpha = 0.85f),
-                            )
-                        }
-                    }
-                }
-                DkIconButton(
-                    icon = Icons.AutoMirrored.Filled.List,
-                    contentDescription = stringResource(R.string.cd_open_steps),
-                    onClick = onOpenSteps,
-                    tint = onBanner,
-                )
-            }
-            val lanes = maneuver?.lanes
-            if (!lanes.isNullOrEmpty() && state.distanceToManeuverMeters <= LANES_VISIBLE_METERS) {
-                LanesRow(
-                    lanes = lanes,
-                    modifier = Modifier.padding(
-                        start = DkTheme.spacing.s4,
-                        end = DkTheme.spacing.s4,
-                        bottom = DkTheme.spacing.s3,
-                    ),
-                )
-            }
-            state.secondManeuver?.let { second ->
-                val glyph = maneuverGlyph(second.action)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(DkTheme.spacing.s2),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.primaryHover)
-                        .padding(horizontal = DkTheme.spacing.s4, vertical = DkTheme.spacing.s2),
-                ) {
-                    Text(
-                        text = stringResource(R.string.nav_then_short),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = onBanner.copy(alpha = 0.85f),
-                    )
-                    Icon(
-                        imageVector = glyph.icon,
-                        contentDescription = null,
-                        tint = onBanner,
-                        modifier = Modifier
-                            .size(DkTheme.spacing.s5)
-                            .rotate(glyph.rotationDegrees),
-                    )
-                    Text(
-                        text = stringResource(maneuverLabelRes(second.action)) +
-                            (second.street?.let { " · $it" } ?: ""),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = onBanner,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = Formatters.distance(context, second.distanceMeters),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = onBanner.copy(alpha = 0.85f),
-                    )
-                }
-            }
-        }
-    }
-}
-
 /** The status chips under the instruction banner: a route state only when it is not plain clean, and the level. */
 @Composable
 private fun NavStatusChips(state: NavigationState) {
@@ -731,204 +672,6 @@ private fun EventAlertBanner(text: String, kind: RouteEventType) {
                 style = MaterialTheme.typography.titleMedium,
                 color = DkTheme.colors.text,
                 modifier = Modifier.padding(start = DkTheme.spacing.s3),
-            )
-        }
-    }
-}
-
-@Composable
-private fun BottomBar(
-    state: NavigationState,
-    onToggleMute: () -> Unit,
-    onTogglePause: () -> Unit,
-    onRestart: () -> Unit,
-    onPreviousStep: () -> Unit,
-    onNextStep: () -> Unit,
-    onSetSpeed: (Int) -> Unit,
-    onOpenVoiceSettings: () -> Unit,
-    onOpenSteps: () -> Unit,
-    onStop: () -> Unit,
-    modifier: Modifier = Modifier,
-    onMarkProblem: () -> Unit = {},
-    targets: TourTargets? = null,
-) {
-    val context = LocalContext.current
-    fun Modifier.target(key: String) = if (targets != null) tourTarget(targets, key) else this
-    // Dragging the bottom card upwards opens the route steps, like pulling up a sheet.
-    val dragThreshold = with(LocalDensity.current) { DkTheme.spacing.s8.toPx() }
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(DkTheme.spacing.s3),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // The road being driven, as a floating pill over the bottom card.
-        state.currentManeuver?.let { current ->
-            StreetPill(roadRef = current.roadRef, street = current.street)
-        }
-        if (state.simulated) {
-            SimulationBar(
-                paused = state.simulationPaused,
-                progress = state.simulationProgress,
-                speed = state.simulationSpeed,
-                onTogglePause = onTogglePause,
-                onRestart = onRestart,
-                onPreviousStep = onPreviousStep,
-                onNextStep = onNextStep,
-                onSetSpeed = onSetSpeed,
-            )
-        }
-        // Civic driving bar: a flush stat table (remaining, distance, arrival) over a row of
-        // outline actions, with the danger "stop" at the far end. Dragging it up opens the steps.
-        Surface(
-            shape = RoundedCornerShape(DkTheme.radius.lg),
-            color = DkTheme.colors.surface,
-            border = BorderStroke(Dp.Hairline, DkTheme.colors.border),
-            modifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(Unit) {
-                    var dragged = 0f
-                    detectVerticalDragGestures(
-                        onDragStart = { dragged = 0f },
-                        onVerticalDrag = { _, delta -> dragged += delta },
-                        onDragEnd = { if (dragged < -dragThreshold) onOpenSteps() },
-                    )
-                },
-        ) {
-            Column {
-                DkStatTable(
-                    stats = listOf(
-                        DkStat(stringResource(R.string.nav_remaining), Formatters.duration(context, state.durationRemainingSeconds)),
-                        DkStat(stringResource(R.string.route_distance), Formatters.distance(context, state.distanceRemainingMeters)),
-                        DkStat(stringResource(R.string.nav_arrival), Formatters.arrivalTime(state.durationRemainingSeconds)),
-                    ),
-                    bordered = false,
-                    valueStyle = DkNavTextStyles.stat,
-                )
-                if (state.trafficDelaySeconds > 60) {
-                    Text(
-                        text = stringResource(
-                            R.string.nav_traffic_delay,
-                            Formatters.duration(context, state.trafficDelaySeconds),
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = DkTheme.colors.warning,
-                        modifier = Modifier.padding(horizontal = DkTheme.spacing.s3),
-                    )
-                }
-                HorizontalDivider(thickness = Dp.Hairline, color = DkTheme.colors.border)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(DkTheme.spacing.s2),
-                    modifier = Modifier.padding(DkTheme.spacing.s3),
-                ) {
-                    DkButton(
-                        text = stringResource(R.string.nav_steps_button),
-                        onClick = onOpenSteps,
-                        variant = DkButtonVariant.Secondary,
-                        leadingIcon = Icons.AutoMirrored.Filled.List,
-                        modifier = Modifier.target(NAV_STEPS),
-                    )
-                    MuteButton(
-                        muted = state.muted,
-                        onToggle = onToggleMute,
-                        onLongPress = onOpenVoiceSettings,
-                        modifier = Modifier.target(NAV_MUTE),
-                    )
-                    // One tap marks a problem here; no typing while driving.
-                    Surface(
-                        shape = CircleShape,
-                        color = DkTheme.colors.surface,
-                        border = BorderStroke(1.dp, DkTheme.colors.borderStrong),
-                        modifier = Modifier.target(NAV_FLAG),
-                    ) {
-                        DkIconButton(
-                            icon = ReportIcon,
-                            contentDescription = stringResource(R.string.nav_mark_problem),
-                            onClick = onMarkProblem,
-                            tint = DkTheme.colors.primary,
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    DkButton(
-                        text = stringResource(R.string.nav_stop),
-                        onClick = onStop,
-                        variant = DkButtonVariant.Danger,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SimulationBar(
-    paused: Boolean,
-    progress: Float,
-    speed: Int,
-    onTogglePause: () -> Unit,
-    onRestart: () -> Unit,
-    onPreviousStep: () -> Unit,
-    onNextStep: () -> Unit,
-    onSetSpeed: (Int) -> Unit,
-) {
-    DkCard(color = DkTheme.colors.surfaceOverlay, borderColor = DkTheme.colors.accent) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            DkBadge(text = stringResource(R.string.nav_simulation_banner), tone = DkBadgeTone.Warning)
-            Spacer(Modifier.weight(1f))
-            DkFloatingIconButton(
-                icon = Icons.Filled.NavigateBefore,
-                contentDescription = stringResource(R.string.nav_previous_step),
-                onClick = onPreviousStep,
-            )
-            Spacer(Modifier.width(DkTheme.spacing.s1))
-            DkButton(
-                text = stringResource(
-                    if (paused) R.string.nav_simulation_play else R.string.nav_simulation_pause
-                ),
-                onClick = onTogglePause,
-                variant = DkButtonVariant.Secondary,
-            )
-            Spacer(Modifier.width(DkTheme.spacing.s1))
-            DkFloatingIconButton(
-                icon = Icons.Filled.NavigateNext,
-                contentDescription = stringResource(R.string.nav_next_step),
-                onClick = onNextStep,
-            )
-        }
-        // Playback-speed chips (1x/2x/4x/8x), matching the web app. The selected step is filled.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = DkTheme.spacing.s2),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DkTheme.spacing.s1),
-        ) {
-            DkBadge(text = stringResource(R.string.nav_simulation_speed))
-            Spacer(Modifier.weight(1f))
-            listOf(1, 2, 4, 8).forEach { option ->
-                DkButton(
-                    text = stringResource(R.string.nav_simulation_speed_value, option),
-                    onClick = { onSetSpeed(option) },
-                    variant = if (speed == option) DkButtonVariant.Primary else DkButtonVariant.Ghost,
-                )
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = DkTheme.spacing.s2),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            androidx.compose.material3.LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.weight(1f),
-                color = DkTheme.colors.accent,
-                trackColor = DkTheme.colors.surfaceMuted,
-            )
-            DkButton(
-                text = stringResource(R.string.nav_simulation_restart),
-                onClick = onRestart,
-                variant = DkButtonVariant.Ghost,
             )
         }
     }
@@ -1216,7 +959,10 @@ private fun eventAlertText(context: Context, alert: RouteAlert): String {
 }
 
 private val FALLBACK_CENTER = MockData.currentLocation
-private val BOTTOM_BAR_CLEARANCE = androidx.compose.ui.unit.Dp(120f)
+/** The top padding, as a share of the height above the bottom dock, that places the car low. */
+private const val DRIVER_TOP_FRACTION = 0.5f
+/** The street pill sits this far below the car's centre, clear of the arrow. */
+private val STREET_PILL_GAP = androidx.compose.ui.unit.Dp(34f)
 /** How long overview stays up while moving before snapping back to the driving view. */
 private const val OVERVIEW_AUTO_RETURN_MS = 10_000L
 /** Above this speed (~7 km/h) the vehicle counts as moving for the overview auto-return. */

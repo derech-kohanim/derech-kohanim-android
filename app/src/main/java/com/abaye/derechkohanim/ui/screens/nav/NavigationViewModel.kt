@@ -80,6 +80,10 @@ data class NavigationState(
      * already driven is not painted over. Empty until progress has been applied.
      */
     val remainingRoutePoints: List<LatLng> = emptyList(),
+    /** How far along the route the driver is, in metres (route events are placed by it). */
+    val progressMeters: Double = 0.0,
+    /** The route already driven: its start up to the current position, drawn in grey. */
+    val traveledRoutePoints: List<LatLng> = emptyList(),
     /** Traffic segments re-based onto [remainingRoutePoints] indices; passed ones are dropped. */
     val remainingTraffic: List<com.abaye.derechkohanim.data.model.TrafficSegment> = emptyList(),
     /** Zone polygons near the route, from the local layer store (filtered for performance). */

@@ -7,6 +7,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -155,12 +157,94 @@ class DkMapController {
         if (lastCamera == null) moveTo(location, zoom, 0f, 0f)
     }
 
+    /**
+     * Follows the driver. The camera does not jump to each fix: it glides from where it is to the
+     * new pose over about one fix interval, frame by frame (see [onFrame]), so a 1 Hz GPS still
+     * gives continuous motion, and the location marker rides the same glide ([displayedLocation]).
+     */
     fun follow(location: LatLng, bearingDegrees: Float, speedMps: Double = 0.0) {
         val bearing = if (headingUp) bearingDegrees else 0f
         // Auto zoom drives itself off the speed; otherwise keep whatever zoom the driver set.
         val zoom = if (autoZoom) drivingZoom(speedMps) else currentZoom()
         // Always a 3D perspective while driving, regardless of the heading-up toggle.
-        moveTo(location, zoom, bearing, FOLLOW_TILT)
+        val target = CameraSnapshot(location, zoom, bearing, FOLLOW_TILT)
+        val from = glide?.let { poseAt(it, lastFrameNanos) } ?: lastCamera
+        if (from == null || lastFrameNanos == 0L) {
+            glide = null
+            moveTo(location, zoom, bearing, FOLLOW_TILT)
+            displayedLocation = location
+            displayedHeading = bearingDegrees
+            return
+        }
+        // A jump (a reroute, a recentre after overview) is not glided across the map.
+        val far = com.abaye.derechkohanim.core.Geo.distanceMeters(from.target, location) > GLIDE_MAX_METERS
+        glide = if (far) null else Glide(from, target, displayedHeading ?: bearingDegrees, bearingDegrees, lastFrameNanos)
+        if (far) {
+            moveTo(location, zoom, bearing, FOLLOW_TILT)
+            displayedLocation = location
+            displayedHeading = bearingDegrees
+        }
+    }
+
+    /** Where the location marker is drawn while following: the glided position. */
+    var displayedLocation by mutableStateOf<LatLng?>(null)
+        private set
+
+    /** The marker's heading while following, glided with the position. */
+    var displayedHeading by mutableStateOf<Float?>(null)
+        private set
+
+    private class Glide(
+        val from: CameraSnapshot,
+        val to: CameraSnapshot,
+        val fromHeading: Float,
+        val toHeading: Float,
+        val startNanos: Long,
+    )
+
+    private var glide: Glide? = null
+    private var lastFrameNanos = 0L
+
+    /** Called on every display frame by the map; advances a glide in progress. */
+    internal fun onFrame(frameNanos: Long) {
+        lastFrameNanos = frameNanos
+        val g = glide ?: return
+        val pose = poseAt(g, frameNanos)
+        val t = progress(g, frameNanos)
+        lastCamera = pose
+        backend?.move(pose.target, pose.zoom, pose.bearing, pose.tilt)
+        displayedLocation = pose.target
+        displayedHeading = lerpAngle(g.fromHeading, g.toHeading, t)
+        if (t >= 1f) glide = null
+    }
+
+    /** Stops any glide, e.g. when the screen leaves following for the route overview. */
+    fun stopFollowing() {
+        glide = null
+        displayedLocation = null
+        displayedHeading = null
+    }
+
+    private fun progress(g: Glide, frameNanos: Long): Float =
+        ((frameNanos - g.startNanos) / 1_000_000f / GLIDE_MS).coerceIn(0f, 1f)
+
+    private fun poseAt(g: Glide, frameNanos: Long): CameraSnapshot {
+        val t = progress(g, frameNanos)
+        return CameraSnapshot(
+            target = LatLng(
+                g.from.target.lat + (g.to.target.lat - g.from.target.lat) * t,
+                g.from.target.lng + (g.to.target.lng - g.from.target.lng) * t,
+            ),
+            zoom = g.from.zoom + (g.to.zoom - g.from.zoom) * t,
+            bearing = lerpAngle(g.from.bearing, g.to.bearing, t),
+            tilt = g.from.tilt + (g.to.tilt - g.from.tilt) * t,
+        )
+    }
+
+    /** Interpolates an angle the short way round (350 to 10 passes through 0, not 180). */
+    private fun lerpAngle(from: Float, to: Float, t: Float): Float {
+        val delta = ((((to - from) % 360f) + 540f) % 360f) - 180f
+        return ((from + delta * t) % 360f + 360f) % 360f
     }
 
     /** Hands the zoom back to the speed-driven camera, e.g. when the driver recentres. */
@@ -169,12 +253,14 @@ class DkMapController {
     }
 
     fun center(location: LatLng, zoom: Float = FOLLOW_ZOOM) {
+        glide = null
         moveTo(location, zoom, 0f, 0f)
     }
 
     fun zoomBy(delta: Float) {
         // A deliberate zoom wins over the automatic one until the driver recentres.
         autoZoom = false
+        glide = null
         val base = backend?.snapshot() ?: lastCamera ?: return
         moveTo(base.target, (base.zoom + delta).coerceIn(MIN_ZOOM, MAX_ZOOM), base.bearing, base.tilt)
     }
@@ -182,6 +268,7 @@ class DkMapController {
     /** Pulls the camera back to frame the whole set of points, Waze's route overview. */
     fun overview(points: List<LatLng>) {
         if (points.isEmpty()) return
+        stopFollowing()
         backend?.overview(points, OVERVIEW_PADDING_PX)
     }
 
@@ -199,6 +286,10 @@ class DkMapController {
         private const val MIN_ZOOM = 5f
         private const val MAX_ZOOM = 20f
         const val OVERVIEW_PADDING_PX = 160
+        /** About one GPS fix interval, so each glide ends as the next fix arrives. */
+        private const val GLIDE_MS = 1_000f
+        /** Further than this between poses is a jump, not driving: move there at once. */
+        private const val GLIDE_MAX_METERS = 300.0
 
         /**
          * The zoom the driving camera holds at a given speed: close in when crawling through
@@ -237,6 +328,8 @@ fun DkMap(
     controller: DkMapController? = null,
     zoom: Float = DEFAULT_ZOOM,
     routePoints: List<LatLng> = emptyList(),
+    /** The part of the route already driven, drawn in grey beneath the route ahead. */
+    traveledRoutePoints: List<LatLng> = emptyList(),
     naiveRoutePoints: List<LatLng> = emptyList(),
     /** Non-selected alternatives, drawn faded beneath the selected route. */
     alternativeRoutes: List<List<LatLng>> = emptyList(),
@@ -261,6 +354,11 @@ fun DkMap(
     currentHeading: Float? = null,
     routeIsClean: Boolean = true,
     interactive: Boolean = true,
+    /**
+     * Space the map keeps clear for overlays (cards). The camera target sits in the middle of
+     * what is left, so a larger top padding places the driver lower on the screen.
+     */
+    contentPadding: PaddingValues = PaddingValues(),
 ) {
     val colors = DkTheme.colors
 
@@ -286,12 +384,17 @@ fun DkMap(
 
     // Open zoomed in on `center` like Waze; the screen's own follow()/center() take over.
     LaunchedEffect(actualController) { actualController.seedIfUnset(center, zoom) }
+    // Drives the controller's glides (camera and location marker) once per display frame.
+    LaunchedEffect(actualController) {
+        while (true) withFrameNanos { actualController.onFrame(it) }
+    }
 
     when (provider) {
         MapProvider.OPENFREEMAP -> MapLibreDkMap(
             controller = actualController,
             modifier = modifier,
             routePoints = routePoints,
+            traveledRoutePoints = traveledRoutePoints,
             naiveRoutePoints = naiveRoutePoints,
             alternativeRoutes = alternativeRoutes,
             unavoidedRoutePoints = unavoidedRoutePoints,
@@ -306,6 +409,7 @@ fun DkMap(
             currentHeading = currentHeading,
             routeIsClean = routeIsClean,
             interactive = interactive,
+            contentPadding = contentPadding,
             colors = colors,
         )
         // AUTOMATIC never reaches DkMap (MapProviderState resolves it); GOOGLE is the default.
@@ -313,6 +417,7 @@ fun DkMap(
             controller = actualController,
             modifier = modifier,
             routePoints = routePoints,
+            traveledRoutePoints = traveledRoutePoints,
             naiveRoutePoints = naiveRoutePoints,
             alternativeRoutes = alternativeRoutes,
             unavoidedRoutePoints = unavoidedRoutePoints,
@@ -327,6 +432,7 @@ fun DkMap(
             currentHeading = currentHeading,
             routeIsClean = routeIsClean,
             interactive = interactive,
+            contentPadding = contentPadding,
             providerState = providerState,
             colors = colors,
         )
