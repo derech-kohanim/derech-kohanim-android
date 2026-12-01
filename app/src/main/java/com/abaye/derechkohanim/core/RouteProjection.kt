@@ -21,14 +21,23 @@ object RouteProjection {
         val distanceMeters: Double,
     )
 
-    fun nearest(position: LatLng, polyline: List<LatLng>): Foot? {
+    fun nearest(position: LatLng, polyline: List<LatLng>): Foot? =
+        nearest(position, polyline, 0, polyline.lastIndex - 1)
+
+    /**
+     * Like [nearest], but only over the segments [fromSegment]..[toSegment] (inclusive, clamped to
+     * the polyline). The returned [Foot.segmentIndex] is absolute, not relative to the range.
+     */
+    fun nearest(position: LatLng, polyline: List<LatLng>, fromSegment: Int, toSegment: Int): Foot? {
         if (polyline.isEmpty()) return null
         if (polyline.size == 1) {
             return Foot(polyline[0], 0, Geo.distanceMeters(position, polyline[0]))
         }
+        val first = fromSegment.coerceIn(0, polyline.lastIndex - 1)
+        val last = toSegment.coerceIn(first, polyline.lastIndex - 1)
         val metersPerLng = METERS_PER_DEGREE * cos(Math.toRadians(position.lat))
         var best: Foot? = null
-        for (i in 0 until polyline.lastIndex) {
+        for (i in first..last) {
             val a = polyline[i]
             val b = polyline[i + 1]
             // Local metres relative to the position.

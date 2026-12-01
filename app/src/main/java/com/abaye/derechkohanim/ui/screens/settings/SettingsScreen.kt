@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.abaye.derechkohanim.BuildConfig
 import com.abaye.derechkohanim.R
 import com.abaye.derechkohanim.data.model.Language
+import com.abaye.derechkohanim.data.model.MapLookPreference
 import com.abaye.derechkohanim.data.model.MapProvider
 import com.abaye.derechkohanim.data.model.Stringency
 import com.abaye.derechkohanim.data.model.ThemePreference
@@ -137,6 +138,7 @@ class SettingsActions(
     /** Debug builds only: walk through onboarding again. */
     val onOpenOnboarding: () -> Unit = {},
     val onOpenReport: () -> Unit = {},
+    val onMapLook: (MapLookPreference) -> Unit = {},
 ) {
     companion object {
         val Preview = SettingsActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
@@ -185,6 +187,7 @@ fun SettingsRoute(
         onReplayGuide = viewModel::replayGuide,
         onOpenOnboarding = onOpenOnboarding,
         onOpenReport = onOpenReport,
+        onMapLook = viewModel::setMapLook,
     )
     when (section) {
         null -> SettingsMenuScreen(state, actions)
@@ -505,6 +508,20 @@ fun DisplaySettingsScreen(state: SettingsState, actions: SettingsActions) {
                 ),
                 selected = state.mapProvider,
                 onSelect = actions.onMapProvider,
+            )
+        }
+        SettingsGroup(
+            title = stringResource(R.string.settings_map_look),
+            hint = stringResource(R.string.settings_map_look_hint),
+        ) {
+            RadioListBox(
+                options = listOf(
+                    MapLookPreference.AUTO to stringResource(R.string.settings_map_look_auto),
+                    MapLookPreference.DAY to stringResource(R.string.settings_map_look_day),
+                    MapLookPreference.NIGHT to stringResource(R.string.settings_map_look_night),
+                ),
+                selected = state.mapLook,
+                onSelect = actions.onMapLook,
             )
         }
     }

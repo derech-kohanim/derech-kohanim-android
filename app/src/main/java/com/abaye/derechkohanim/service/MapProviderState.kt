@@ -1,5 +1,9 @@
 package com.abaye.derechkohanim.service
 
+import dagger.hilt.android.qualifiers.ApplicationContext
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.ConnectionResult
+import android.content.Context
 import com.abaye.derechkohanim.analytics.Analytics
 import com.abaye.derechkohanim.data.local.SessionStore
 import com.abaye.derechkohanim.data.model.MapProvider
@@ -27,15 +31,22 @@ import javax.inject.Singleton
  *
  * Resolution:
  *  - GOOGLE / OPENFREEMAP force that renderer, always.
- *  - AUTOMATIC uses Google, but switches to OpenFreeMap once a NetFree network is detected AND
- *    the Google map has failed to load. So Google keeps being used whenever it actually works,
- *    even on NetFree; the fallback only kicks in when Google demonstrably cannot.
+ *  - AUTOMATIC uses Google, and switches to OpenFreeMap as soon as the Google map has failed to
+ *    load, on any network: NetFree, another filter (Rimon, Etrog and the like), a captive portal,
+ *    or a device without Google Play services. An empty map is always worse than OpenFreeMap.
+ *    So Google keeps being used whenever it actually works, even on NetFree.
+ *  - A device without usable Google Play services never tries Google at all.
  *
- * The Google-failed flag is session-scoped and sticky: once Google fails on a NetFree network we
- * stay on OpenFreeMap for the rest of the process, rather than flapping between renderers.
+ * Users reported an empty map on Android 13 and on a Galaxy S24 (2026-11): the fallback used to
+ * need NetFree to be detected as well, so any other filtered network was left with no map.
+ *
+ * The Google-failed flag is session-scoped and sticky: once Google fails we stay on OpenFreeMap
+ * for the rest of the process, rather than flapping between renderers. NetFree detection is
+ * kept for the analytics only.
  */
 @Singleton
 class MapProviderState @Inject constructor(
+    @param:ApplicationContext context: Context,
     sessionStore: SessionStore,
     netFreeDetector: NetFreeDetector,
     connectivity: Connectivity,
@@ -47,7 +58,7 @@ class MapProviderState @Inject constructor(
     private val netFree = MutableStateFlow(false)
 
     /** Sticky for the session: the Google map failed to load while it was the active provider. */
-    private val googleFailed = MutableStateFlow(false)
+    private val googleFailed = MutableStateFlow(!playServicesUsable(context))
 
     val effective: StateFlow<MapProvider> =
         combine(
@@ -58,8 +69,7 @@ class MapProviderState @Inject constructor(
             when (setting) {
                 MapProvider.GOOGLE -> MapProvider.GOOGLE
                 MapProvider.OPENFREEMAP -> MapProvider.OPENFREEMAP
-                MapProvider.AUTOMATIC ->
-                    if (isNetFree && failed) MapProvider.OPENFREEMAP else MapProvider.GOOGLE
+                MapProvider.AUTOMATIC -> if (failed) MapProvider.OPENFREEMAP else MapProvider.GOOGLE
             }
         }.stateIn(scope, SharingStarted.Eagerly, MapProvider.GOOGLE)
 
@@ -76,8 +86,10 @@ class MapProviderState @Inject constructor(
         scope.launch {
             var wasFallback = false
             effective.collect { eff ->
-                val fallback = eff == MapProvider.OPENFREEMAP && netFree.value && googleFailed.value
-                if (fallback && !wasFallback) analytics.track("map_provider_fallback")
+                val fallback = eff == MapProvider.OPENFREEMAP && googleFailed.value
+                if (fallback && !wasFallback) {
+                    analytics.track("map_provider_fallback", mapOf("netfree" to netFree.value))
+                }
                 wasFallback = fallback
             }
         }
@@ -97,3 +109,8 @@ class MapProviderState @Inject constructor(
         // No-op by design; see kdoc.
     }
 }
+
+/** Google Maps needs Google Play services; without them the Google map can only stay empty. */
+private fun playServicesUsable(context: Context): Boolean = runCatching {
+    GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
+}.getOrDefault(true)

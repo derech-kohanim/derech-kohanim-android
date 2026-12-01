@@ -1,5 +1,6 @@
 package com.abaye.derechkohanim.ui.components
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -8,9 +9,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.abaye.derechkohanim.R
 import com.abaye.derechkohanim.core.ZoneFilter
 import com.abaye.derechkohanim.data.model.DangerZoneFeature
 import com.abaye.derechkohanim.data.model.LatLng
@@ -19,13 +24,13 @@ import com.abaye.derechkohanim.data.model.RouteEventType
 import com.abaye.derechkohanim.data.model.TrafficSegment
 import com.abaye.derechkohanim.data.model.ZoneFeature
 import com.abaye.derechkohanim.service.MapProviderState
-import com.abaye.derechkohanim.ui.theme.DkColors
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.Dash
 import com.google.android.gms.maps.model.Gap
 import com.google.android.gms.maps.model.LatLngBounds
+import com.google.android.gms.maps.model.MapStyleOptions
 import com.google.maps.android.compose.CameraPositionState
 import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapProperties
@@ -82,6 +87,7 @@ internal fun GoogleDkMap(
     controller: DkMapController,
     modifier: Modifier,
     routePoints: List<LatLng>,
+    traveledRoutePoints: List<LatLng>,
     naiveRoutePoints: List<LatLng>,
     alternativeRoutes: List<List<LatLng>>,
     unavoidedRoutePoints: List<LatLng>,
@@ -93,11 +99,24 @@ internal fun GoogleDkMap(
     onMapClick: ((LatLng) -> Unit)?,
     onVisibleBoundsChange: ((ZoneFilter.GeoBounds) -> Unit)?,
     currentLocation: LatLng?,
+    currentHeading: Float?,
     routeIsClean: Boolean,
     interactive: Boolean,
+    contentPadding: PaddingValues,
     providerState: MapProviderState?,
-    colors: DkColors,
+    palette: MapOverlayPalette,
 ) {
+    val colors = palette.zones
+    val context = LocalContext.current
+    // The Waze-like base map: a calm day look or a navy night look (JSON styling, res/raw).
+    val mapStyle = remember(palette.night) {
+        runCatching {
+            MapStyleOptions.loadRawResourceStyle(
+                context,
+                if (palette.night) R.raw.google_map_style_night else R.raw.google_map_style_day,
+            )
+        }.getOrNull()
+    }
     val cameraPositionState = rememberCameraPositionState()
     val backend = remember(cameraPositionState) { GoogleCameraBackend(cameraPositionState) }
     DisposableEffect(controller, backend) {
@@ -140,7 +159,8 @@ internal fun GoogleDkMap(
     GoogleMap(
         modifier = modifier.fillMaxSize(),
         cameraPositionState = cameraPositionState,
-        properties = MapProperties(isMyLocationEnabled = false),
+        contentPadding = contentPadding,
+        properties = MapProperties(isMyLocationEnabled = false, mapStyleOptions = mapStyle),
         onMapLoaded = {
             mapLoaded = true
             providerState?.reportGoogleMapLoaded()
@@ -171,7 +191,7 @@ internal fun GoogleDkMap(
                 val info = feature.toTapInfo()
                 Polygon(
                     points = outer,
-                    fillColor = layerColor.copy(alpha = ZONE_FILL_ALPHA),
+                    fillColor = layerColor.copy(alpha = palette.zoneFillAlpha),
                     strokeColor = layerColor,
                     strokeWidth = ZONE_STROKE_WIDTH,
                     clickable = onZoneClick != null,
@@ -189,7 +209,7 @@ internal fun GoogleDkMap(
                 val info = feature.toTapInfo()
                 Polygon(
                     points = outer,
-                    fillColor = colors.zoneDanger.copy(alpha = ZONE_FILL_ALPHA),
+                    fillColor = colors.zoneDanger.copy(alpha = palette.zoneFillAlpha),
                     strokeColor = colors.zoneDanger,
                     strokeWidth = ZONE_STROKE_WIDTH + 1f,
                     strokePattern = listOf(Dash(24f), Gap(14f)),
@@ -222,7 +242,7 @@ internal fun GoogleDkMap(
             if (alt.isNotEmpty()) {
                 Polyline(
                     points = alt.map { GmsLatLng(it.lat, it.lng) },
-                    color = ROUTE_ALT_COLOR.copy(alpha = ALT_ROUTE_ALPHA),
+                    color = palette.routeAlt.copy(alpha = ALT_ROUTE_ALPHA),
                     width = ROUTE_WIDTH,
                     zIndex = ROUTE_Z_ALT,
                 )
@@ -232,10 +252,20 @@ internal fun GoogleDkMap(
         // brighter, narrower active line - so it reads with depth, Waze style. zIndex keeps the
         // casing below the active line and both above the alternatives. An unverified route keeps
         // its warning treatment: a danger active over a darker danger casing.
+        // The stretch already driven, in grey beneath the route ahead, so the driver sees where
+        // they have been.
+        if (traveledRoutePoints.size >= 2) {
+            Polyline(
+                points = traveledRoutePoints.map { GmsLatLng(it.lat, it.lng) },
+                color = palette.traveled,
+                width = ROUTE_WIDTH,
+                zIndex = ROUTE_Z_ALT,
+            )
+        }
         if (routePoints.isNotEmpty()) {
             val pts = routePoints.map { GmsLatLng(it.lat, it.lng) }
-            val casingColor = if (routeIsClean) ROUTE_CASING_COLOR else ROUTE_CASING_DANGER
-            val activeColor = if (routeIsClean) ROUTE_ACTIVE_COLOR else colors.danger
+            val casingColor = if (routeIsClean) palette.routeCasing else palette.routeCasingDanger
+            val activeColor = if (routeIsClean) palette.routeActive else palette.routeActiveDanger
             Polyline(
                 points = pts,
                 color = casingColor,
@@ -274,14 +304,28 @@ internal fun GoogleDkMap(
                 title = event.labelHe ?: event.label,
             )
         }
-        currentLocation?.let {
-            Marker(
-                state = rememberMarkerState(
-                    key = "me",
-                    position = GmsLatLng(it.lat, it.lng),
-                ),
-                icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE),
-            )
+        currentLocation?.let { location ->
+            // rememberMarkerState only uses its position the first time; the marker is moved by
+            // writing the state, otherwise it stays where the drive started.
+            val me = rememberMarkerState(key = "me")
+            val position = GmsLatLng(location.lat, location.lng)
+            SideEffect { me.position = position }
+            if (currentHeading != null) {
+                val puck = remember(palette.night) { BitmapDescriptorFactory.fromBitmap(NavPuck.bitmap(palette.night)) }
+                Marker(
+                    state = me,
+                    icon = puck,
+                    rotation = currentHeading,
+                    flat = true,
+                    anchor = Offset(0.5f, 0.5f),
+                    zIndex = ME_Z_INDEX,
+                )
+            } else {
+                Marker(
+                    state = me,
+                    icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE),
+                )
+            }
         }
     }
 }
@@ -299,3 +343,5 @@ private fun markerHue(event: RouteEvent): Float = when (event.type) {
 
 /** How long Google Maps has to report loaded before it is judged failed for the session. */
 private const val GOOGLE_LOAD_TIMEOUT_MS = 7_000L
+/** Above routes and event markers. */
+private const val ME_Z_INDEX = 10f

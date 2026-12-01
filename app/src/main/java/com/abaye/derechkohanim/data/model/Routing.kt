@@ -197,6 +197,11 @@ data class RouteRequest(
     val avoidDangerZones: Boolean? = null,
     /** Also return the plain provider route without zone avoidance, for comparison. */
     val includeUnavoided: Boolean? = null,
+    /**
+     * Direction of travel at the origin, degrees from north. Sent on a reroute while driving so
+     * the new route does not start on the opposite carriageway with a U-turn.
+     */
+    val originHeadingDegrees: Double? = null,
 )
 
 @Serializable
@@ -280,6 +285,12 @@ data class NavigationSession(
 data class NavigationSessionRequest(
     val routeId: String,
     val simulated: Boolean = false,
+)
+
+@Serializable
+data class EndSessionRequest(
+    /** True when the driver actually reached the destination. */
+    val arrived: Boolean = false,
 )
 
 @Serializable

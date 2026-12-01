@@ -284,7 +284,12 @@
     <string name="settings_map_provider_auto">אוטומטי</string>
     <string name="settings_map_provider_google">Google</string>
     <string name="settings_map_provider_openfreemap">OpenFreeMap</string>
-    <string name="settings_map_provider_hint">אוטומטי (מומלץ) משתמש ב-Google, ועובר אוטומטית ל-OpenFreeMap כשמזוהה רשת נטפרי ומפת Google אינה נטענת. OpenFreeMap עובד גם ברשתות מסוננות.</string>
+    <string name="settings_map_provider_hint">אוטומטי (מומלץ) משתמש ב-Google, ועובר אוטומטית ל-OpenFreeMap כשמפת Google אינה נטענת, למשל בנטפרי או ברשת מסוננת אחרת. OpenFreeMap עובד גם ברשתות מסוננות.</string>
+    <string name="settings_map_look">מראה המפה</string>
+    <string name="settings_map_look_auto">אוטומטי (יום ולילה)</string>
+    <string name="settings_map_look_day">יום</string>
+    <string name="settings_map_look_night">לילה</string>
+    <string name="settings_map_look_hint">במצב אוטומטי המפה עוברת למראה לילה כהה בשקיעה וחוזרת למראה יום בזריחה, לפי המיקום שלך. החישוב נעשה במכשיר.</string>
     <string name="settings_section_downloads">הורדות</string>
     <string name="settings_download_zones">שכבות האזורים</string>
     <string name="settings_download_voice">חבילת הקול</string>
@@ -653,4 +658,12 @@
     <string name="route_saved_star">שמור במקומות השמורים</string>
     <string name="route_saved_removed">הוסר מהמקומות השמורים</string>
     <string name="service_notification_end">סיום ניווט</string>
+    <string name="nav_more_actions">פעולות נוספות</string>
+    <string name="nav_fewer_actions">סגור פעולות</string>
+    <string name="nav_simulation_short">הרצה</string>
+    <string name="nav_drive_summary">%1$s · %2$s</string>
+    <string name="nav_on_route_title">על המסלול</string>
+    <string name="nav_on_route_empty">אין התראות על המסלול שלפניך</string>
+    <string name="cd_repeat_instruction_hint">לחיצה ארוכה משמיעה שוב את ההנחיה</string>
+    <string name="nav_voice_short">קול</string>
 </resources>

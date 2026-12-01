@@ -22,8 +22,10 @@ import dagger.hilt.android.AndroidEntryPoint
 import com.abaye.derechkohanim.analytics.Analytics
 import com.abaye.derechkohanim.data.model.ThemePreference
 import com.abaye.derechkohanim.nav.DkNavGraph
+import com.abaye.derechkohanim.service.MapLookState
 import com.abaye.derechkohanim.service.MapProviderState
 import com.abaye.derechkohanim.ui.AppViewModel
+import com.abaye.derechkohanim.ui.components.LocalMapLookState
 import com.abaye.derechkohanim.ui.components.LocalMapProviderState
 import com.abaye.derechkohanim.ui.theme.DerechKohanimTheme
 import javax.inject.Inject
@@ -41,6 +43,10 @@ class MainActivity : AppCompatActivity() {
     // DkMap through a CompositionLocal.
     @Inject
     lateinit var mapProviderState: MapProviderState
+
+    // Day or night map look (setting plus sunrise/sunset), shared by every map in the app.
+    @Inject
+    lateinit var mapLookState: MapLookState
 
     // GA4 (Measurement Protocol) client, used here to record screen_view for the main screens as the
     // nav back stack changes. A complete no-op unless the GA ids are configured at build time.
@@ -73,7 +79,10 @@ class MainActivity : AppCompatActivity() {
                 ThemePreference.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
             }
             DerechKohanimTheme(darkTheme = dark) {
-                CompositionLocalProvider(LocalMapProviderState provides mapProviderState) {
+                CompositionLocalProvider(
+                    LocalMapProviderState provides mapProviderState,
+                    LocalMapLookState provides mapLookState,
+                ) {
                     if (state.ready) {
                         DkNavGraph(
                             startDestination = state.startDestination,

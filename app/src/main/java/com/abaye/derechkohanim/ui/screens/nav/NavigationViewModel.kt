@@ -15,7 +15,6 @@ import com.abaye.derechkohanim.data.model.RouteEventType
 import com.abaye.derechkohanim.data.model.RouteResult
 import com.abaye.derechkohanim.data.model.Stringency
 import com.abaye.derechkohanim.nav.NavigationEngine
-import com.abaye.derechkohanim.voice.SpokenInstruction
 import com.abaye.derechkohanim.voice.VoiceCue
 import javax.inject.Inject
 
@@ -81,6 +80,10 @@ data class NavigationState(
      * already driven is not painted over. Empty until progress has been applied.
      */
     val remainingRoutePoints: List<LatLng> = emptyList(),
+    /** How far along the route the driver is, in metres (route events are placed by it). */
+    val progressMeters: Double = 0.0,
+    /** The route already driven: its start up to the current position, drawn in grey. */
+    val traveledRoutePoints: List<LatLng> = emptyList(),
     /** Traffic segments re-based onto [remainingRoutePoints] indices; passed ones are dropped. */
     val remainingTraffic: List<com.abaye.derechkohanim.data.model.TrafficSegment> = emptyList(),
     /** Zone polygons near the route, from the local layer store (filtered for performance). */
@@ -153,16 +156,12 @@ class NavigationViewModel @Inject constructor(
     fun clearMarks() = driveMarks.clear()
 
     val state: StateFlow<NavigationState> = engine.state
-    val announcements: SharedFlow<Announcement> = engine.announcements
-    val voicePrompts: SharedFlow<Int> = engine.voicePrompts
     val reportAdded: SharedFlow<Unit> = engine.reportAdded
 
     init {
         // Attach to the running drive, or start one from the trip if none is running yet.
         engine.attach()
     }
-
-    fun speak(instruction: SpokenInstruction) = engine.speak(instruction)
 
     fun toggleMute() = engine.toggleMute()
 

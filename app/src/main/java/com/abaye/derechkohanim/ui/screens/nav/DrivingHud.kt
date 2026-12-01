@@ -56,27 +56,68 @@ import com.abaye.derechkohanim.R
 import com.abaye.derechkohanim.ui.theme.DerechKohanimTheme
 import com.abaye.derechkohanim.ui.theme.DkNavTextStyles
 import com.abaye.derechkohanim.ui.theme.DkTheme
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /** The ring fills up to this speed (DirGo's speedometer uses the same 120 km/h scale). */
 const val SPEEDOMETER_MAX_KMH = 120
 
 /**
- * Current speed in a ring that fills with speed, beside the speed-limit sign when the limit is
- * known. Over the limit, the ring and its frame turn to the danger colour (spec 17.2: a glance,
- * no reading).
+ * Current speed in a ring that fills with speed, with the speed limit as a small sign on its
+ * edge, as in Waze. When the limit changes (or first becomes known) the sign shows large beside
+ * the speedometer for a few seconds, then settles back onto the edge. Over the limit, the ring
+ * and its frame turn to the danger colour (spec 17.2: a glance, no reading).
  */
 @Composable
 fun SpeedCluster(speedKmh: Int, limitKmh: Int?, speeding: Boolean, modifier: Modifier = Modifier) {
+    var announceLimit by remember { mutableStateOf(false) }
+    LaunchedEffect(limitKmh) {
+        if (limitKmh == null) return@LaunchedEffect
+        announceLimit = true
+        delay(LIMIT_ANNOUNCE_MS)
+        announceLimit = false
+    }
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(DkTheme.spacing.s2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Speedometer(speedKmh = speedKmh, speeding = speeding)
-        if (limitKmh != null) SpeedLimitSign(limitKmh = limitKmh)
+        Box {
+            Speedometer(speedKmh = speedKmh, speeding = speeding)
+            if (limitKmh != null && !announceLimit) {
+                SpeedLimitSign(
+                    limitKmh = limitKmh,
+                    size = DkTheme.spacing.s8,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = DkTheme.spacing.s2, y = -DkTheme.spacing.s2),
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = limitKmh != null && announceLimit,
+            enter = scaleIn() + fadeIn(),
+            exit = scaleOut() + fadeOut(),
+        ) {
+            SpeedLimitSign(limitKmh = limitKmh ?: 0, size = DkTheme.spacing.s16)
+        }
     }
 }
+
+/** How long a new speed limit is shown large before it settles onto the speedometer. */
+private const val LIMIT_ANNOUNCE_MS = 4_000L
 
 @Composable
 fun Speedometer(speedKmh: Int, speeding: Boolean, modifier: Modifier = Modifier) {
@@ -113,19 +154,23 @@ fun Speedometer(speedKmh: Int, speeding: Boolean, modifier: Modifier = Modifier)
 
 /** The round regulatory sign: a red ring around the limit, as on the road. */
 @Composable
-fun SpeedLimitSign(limitKmh: Int, modifier: Modifier = Modifier) {
+fun SpeedLimitSign(limitKmh: Int, modifier: Modifier = Modifier, size: Dp = DkTheme.spacing.s12) {
     val description = stringResource(R.string.cd_speed_limit, limitKmh)
+    // The ring and the digits scale with the sign, so the small edge badge stays legible.
+    val ring = size * 0.09f
+    val fontSize = (size.value * 0.42f).sp
     Box(
         modifier = modifier
-            .size(DkTheme.spacing.s12)
+            .size(size)
             .background(DkTheme.colors.surface, CircleShape)
-            .border(DkTheme.spacing.s1, DkTheme.colors.danger, CircleShape)
+            .border(ring, DkTheme.colors.danger, CircleShape)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = limitKmh.toString(),
-            style = DkNavTextStyles.stat,
+            style = DkNavTextStyles.stat.copy(fontSize = fontSize, lineHeight = fontSize),
+            fontWeight = FontWeight.Bold,
             color = DkTheme.colors.text,
         )
     }

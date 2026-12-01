@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -29,6 +30,9 @@ import com.abaye.derechkohanim.R
 import com.abaye.derechkohanim.core.Formatters
 import com.abaye.derechkohanim.data.mock.MockData
 import com.abaye.derechkohanim.data.model.Maneuver
+import com.abaye.derechkohanim.data.model.RouteEvent
+import com.abaye.derechkohanim.ui.icons.eventIcon
+import com.abaye.derechkohanim.ui.icons.eventLabelRes
 import com.abaye.derechkohanim.ui.components.DkBottomSheet
 import com.abaye.derechkohanim.ui.icons.maneuverGlyph
 import com.abaye.derechkohanim.ui.icons.maneuverLabelRes
@@ -45,6 +49,9 @@ fun StepListSheet(
     maneuvers: List<Maneuver>,
     currentIndex: Int,
     onDismiss: () -> Unit,
+    /** The route's alerts (zones, cameras, crossings, reports) and how far along the driver is. */
+    events: List<RouteEvent> = emptyList(),
+    progressMeters: Double = 0.0,
 ) {
     DkBottomSheet(onDismissRequest = onDismiss) {
         Text(
@@ -60,7 +67,65 @@ fun StepListSheet(
                     HorizontalDivider(color = DkTheme.colors.border)
                 }
             }
+            // What is on the route ahead, nearest first, like Waze's list under the instruction.
+            val ahead = events
+                .map { it to it.routeDistanceMeters - progressMeters }
+                .filter { (_, distance) -> distance >= 0 }
+                .sortedBy { it.second }
+            item(key = "on-route-title") {
+                Text(
+                    text = stringResource(R.string.nav_on_route_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = DkTheme.colors.text,
+                    modifier = Modifier.padding(top = DkTheme.spacing.s4, bottom = DkTheme.spacing.s2),
+                )
+            }
+            if (ahead.isEmpty()) {
+                item(key = "on-route-empty") {
+                    Text(
+                        text = stringResource(R.string.nav_on_route_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DkTheme.colors.textMuted,
+                    )
+                }
+            }
+            items(ahead, key = { "event-${it.first.id}" }) { (event, distance) ->
+                EventRow(event = event, distanceMeters = distance)
+            }
         }
+    }
+}
+
+@Composable
+private fun EventRow(event: RouteEvent, distanceMeters: Double) {
+    val context = LocalContext.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = DkTheme.spacing.s2, horizontal = DkTheme.spacing.s2),
+    ) {
+        Icon(
+            imageVector = eventIcon(event.type),
+            contentDescription = null,
+            tint = if (event.isZone) DkTheme.colors.danger else DkTheme.colors.warning,
+            modifier = Modifier.size(DkTheme.spacing.s6),
+        )
+        Text(
+            text = event.labelHe ?: event.label ?: stringResource(eventLabelRes(event.type)),
+            style = MaterialTheme.typography.bodyLarge,
+            color = DkTheme.colors.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = DkTheme.spacing.s3),
+        )
+        Text(
+            text = Formatters.distance(context, distanceMeters),
+            style = MaterialTheme.typography.bodyMedium,
+            color = DkTheme.colors.textMuted,
+        )
     }
 }
 

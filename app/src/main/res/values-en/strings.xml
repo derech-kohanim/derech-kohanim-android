@@ -284,7 +284,12 @@
     <string name="settings_map_provider_auto">Automatic</string>
     <string name="settings_map_provider_google">Google</string>
     <string name="settings_map_provider_openfreemap">OpenFreeMap</string>
-    <string name="settings_map_provider_hint">Automatic (recommended) uses Google, and switches to OpenFreeMap automatically when a NetFree network is detected and the Google map fails to load. OpenFreeMap also works on filtered networks.</string>
+    <string name="settings_map_provider_hint">Automatic (recommended) uses Google, and switches to OpenFreeMap automatically whenever the Google map fails to load, for example on NetFree or another filtered network. OpenFreeMap also works on filtered networks.</string>
+    <string name="settings_map_look">Map look</string>
+    <string name="settings_map_look_auto">Automatic (day and night)</string>
+    <string name="settings_map_look_day">Day</string>
+    <string name="settings_map_look_night">Night</string>
+    <string name="settings_map_look_hint">Automatic switches the map to a dark night look at sunset and back to the day look at sunrise, based on your location. It is worked out on the device.</string>
     <string name="settings_section_downloads">Downloads</string>
     <string name="settings_download_zones">Zone layers</string>
     <string name="settings_download_voice">Voice pack</string>
@@ -651,4 +656,12 @@
     <string name="route_saved_star">Saved in your places</string>
     <string name="route_saved_removed">Removed from your saved places</string>
     <string name="service_notification_end">End navigation</string>
+    <string name="nav_more_actions">More actions</string>
+    <string name="nav_fewer_actions">Close actions</string>
+    <string name="nav_simulation_short">Demo</string>
+    <string name="nav_drive_summary">%1$s · %2$s</string>
+    <string name="nav_on_route_title">On the route</string>
+    <string name="nav_on_route_empty">No alerts on the route ahead</string>
+    <string name="cd_repeat_instruction_hint">Long press repeats the instruction</string>
+    <string name="nav_voice_short">Voice</string>
 </resources>

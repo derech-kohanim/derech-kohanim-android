@@ -178,7 +178,7 @@ class MockRoutingRepository @Inject constructor() : RoutingRepository {
         )
     )
 
-    override suspend fun endSession(sessionId: String): DkResult<NavigationSession> =
+    override suspend fun endSession(sessionId: String, arrived: Boolean): DkResult<NavigationSession> =
         DkResult.Success(MockData.session(sessionId, simulated = false).copy(status = NavigationStatus.ARRIVED))
 
     override suspend fun submitFeedback(request: NavFeedbackRequest): DkResult<Unit> {

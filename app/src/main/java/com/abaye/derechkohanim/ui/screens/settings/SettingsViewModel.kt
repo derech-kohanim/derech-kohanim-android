@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import com.abaye.derechkohanim.core.AppLocale
 import com.abaye.derechkohanim.data.local.SessionStore
 import com.abaye.derechkohanim.data.model.Language
+import com.abaye.derechkohanim.data.model.MapLookPreference
 import com.abaye.derechkohanim.data.model.MapProvider
 import com.abaye.derechkohanim.data.model.Stringency
 import com.abaye.derechkohanim.data.model.ThemePreference
@@ -38,6 +39,7 @@ data class SettingsState(
     val avoidDangerZones: Boolean = true,
     val avoidTolls: Boolean = false,
     val mapProvider: MapProvider = MapProvider.AUTOMATIC,
+    val mapLook: MapLookPreference = MapLookPreference.AUTO,
     val signedIn: Boolean = false,
     val voicePack: VoicePackStatus = VoicePackStatus(),
     val zoneLayer: ZoneLayerStatus = ZoneLayerStatus(),
@@ -95,6 +97,7 @@ class SettingsViewModel @Inject constructor(
                 avoidDangerZones = snapshot.avoidDangerZones,
                 avoidTolls = snapshot.avoidTolls,
                 mapProvider = snapshot.mapProvider,
+                mapLook = snapshot.mapLook,
                 signedIn = snapshot.isSignedIn,
                 voicePack = voicePack,
                 zoneLayer = zoneLayer,
@@ -149,6 +152,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setMapProvider(provider: MapProvider) {
         viewModelScope.launch { sessionStore.setMapProvider(provider) }
+    }
+
+    fun setMapLook(look: MapLookPreference) {
+        viewModelScope.launch { sessionStore.setMapLook(look) }
     }
 
     fun downloadVoicePack() {
