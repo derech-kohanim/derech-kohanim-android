@@ -66,6 +66,7 @@ import com.abaye.derechkohanim.voice.VoicePackManager
 import com.abaye.derechkohanim.voice.VoicePhrase
 import com.abaye.derechkohanim.voice.VoicePlayer
 import javax.inject.Inject
+import kotlin.math.abs
 import javax.inject.Singleton
 
 /**
@@ -524,7 +525,9 @@ class NavigationEngine @Inject constructor(
                     ?: _state.value.headingDegrees
                 val speed = fix.speedMps ?: 0.0
 
-                trackOffRoute(fix.location, heading)
+                // The GPS's own bearing is trusted for the wrong-direction test; a heading
+                // derived from two positions is too noisy at low speed.
+                trackOffRoute(fix.location, heading, speed, located, hasBearing = fix.bearingDegrees != null)
                 applyProgress(shown, heading, speed)
 
                 if (onRoute && tracker.totalMeters - alongMeters <= ARRIVAL_METERS) onArrived()
@@ -538,10 +541,20 @@ class NavigationEngine @Inject constructor(
      * point of the stored route instead, and told when they are back on it. The distance is the
      * true distance to the route line (projected onto its segments), not to the nearest vertex.
      */
-    private fun trackOffRoute(location: LatLng, heading: Float) {
-        if (_state.value.rerouting || geometry.isEmpty()) return
-        val foot = RouteProjection.nearest(location, geometry) ?: return
-        offRouteNow = foot.distanceMeters > OFF_ROUTE_THRESHOLD_METERS
+    private fun trackOffRoute(
+        location: LatLng,
+        heading: Float,
+        speedMps: Double,
+        located: RouteTracker.Located?,
+        hasBearing: Boolean,
+    ) {
+        if (_state.value.rerouting || geometry.isEmpty() || located == null) return
+        // Where the driver is relative to the part of the route they are on (the tracker's
+        // forward-biased window), not to whatever part of the route happens to be nearest, so
+        // turning onto a road that runs alongside a later stretch still counts as leaving.
+        val foot = RouteProjection.Foot(located.point, located.segmentIndex, located.offsetMeters)
+        offRouteNow = foot.distanceMeters > OFF_ROUTE_THRESHOLD_METERS ||
+            (hasBearing && drivingAgainstRoute(located, heading, speedMps))
         if (!offRouteNow) {
             offRouteFixes = 0
             if (_state.value.returnToRoute != null) {
@@ -558,6 +571,24 @@ class NavigationEngine @Inject constructor(
         if (offRouteFixes < OFF_ROUTE_MIN_FIXES) return
         offRouteFixes = 0
         if (connectivity.isOnline()) reroute(location) else updateReturnGuidance(location, heading, foot)
+    }
+
+    /**
+     * Turned off the route but still close to it (a side street, the other carriageway): the
+     * distance rule alone notices only after ~45 m. Moving clearly away from the route's
+     * direction, a little off the line, is caught within a couple of fixes instead.
+     */
+    private fun drivingAgainstRoute(located: RouteTracker.Located, heading: Float, speedMps: Double): Boolean {
+        if (speedMps < WRONG_WAY_MIN_MPS || located.offsetMeters < WRONG_WAY_MIN_OFFSET_METERS) return false
+        // Compared with the segment and its neighbours, so cutting a corner while turning (GPS
+        // lag puts the car beside the bend) is not mistaken for leaving the route.
+        val i = located.segmentIndex.coerceIn(0, geometry.lastIndex - 1)
+        return ((i - 1)..(i + 1))
+            .filter { it in 0 until geometry.lastIndex }
+            .all { s ->
+                val routeBearing = Geo.bearingDegrees(geometry[s], geometry[s + 1])
+                abs((((heading - routeBearing) % 360f) + 540f) % 360f - 180f) > WRONG_WAY_DEGREES
+            }
     }
 
     private fun updateReturnGuidance(location: LatLng, heading: Float, foot: RouteProjection.Foot) {
@@ -596,6 +627,10 @@ class NavigationEngine @Inject constructor(
                     language = snapshot.language,
                     avoidTolls = snapshot.avoidTolls,
                     avoidDangerZones = snapshot.avoidDangerZones,
+                    // Moving: start the new route in the driving direction, not with a U-turn.
+                    originHeadingDegrees = _state.value
+                        .takeIf { it.speedMps >= REROUTE_HEADING_MIN_MPS }
+                        ?.headingDegrees?.toDouble(),
                 )
             )
             val newRoute = (result as? DkResult.Success)?.value?.routes?.firstOrNull()
@@ -1109,6 +1144,12 @@ class NavigationEngine @Inject constructor(
         const val SPEEDING_REPEAT_METERS = 500.0
         const val MIN_HEADING_MOVE_METERS = 3.0
         const val OFF_ROUTE_THRESHOLD_METERS = RouteTracker.ON_ROUTE_METERS
+        /** The wrong-direction test needs real movement and a position a little off the line. */
+        const val WRONG_WAY_MIN_MPS = 4.0
+        const val WRONG_WAY_MIN_OFFSET_METERS = 12.0
+        const val WRONG_WAY_DEGREES = 70f
+        /** Below this speed the heading is too unreliable to send with a reroute. */
+        const val REROUTE_HEADING_MIN_MPS = 2.0
         const val OFF_ROUTE_MIN_FIXES = 2
         /** How far ahead the tripwire looks for a zone, along the route or the heading. */
         const val ZONE_LOOKAHEAD_METERS = 400.0
